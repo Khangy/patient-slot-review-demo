@@ -104,7 +104,8 @@ src/components/  app shell, status chips and tones, toast
 src/notes/       Design notes (canvas board numbers with before/after text)
 src/feedback/    Questions for you
 src/pages/patients/     Patients list and patient chart
-src/pages/slot-review/  Patient Slot Review board (dnd.tsx: drag to a slot; reduce.ts: narrowing; MatrixView.tsx; BoardActions.tsx: the shared dialogs)
+src/pages/slot-review/  Patient Slot Review (AgendaList + PatientDetail: By patient; TrialRail + TrialView: By trial; MatrixView.tsx; chips.tsx; BoardActions.tsx: the shared dialogs)
+src/v1/          the "Slot Review (Nov 20)" tab: commit f181c4a's src, imports moved to @v1 and links under /v1, own localStorage (V1Root.tsx mounts it)
 scripts/                artifact and GitHub Pages builds (encrypt-pages.mjs: the password gate)
 src/theme.ts     copied from @app/client so the demo looks like SphinxMatch
 ```

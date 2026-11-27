@@ -24,7 +24,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         autoHideDuration={toast?.options?.duration ?? 6000}
         onClose={(_, reason) => reason !== 'clickaway' && setToast(null)}
         message={toast?.message}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        // Top centre, just under the app bar: at the bottom it covered the step buttons of the
+        // meeting board's detail pane (SR21).
+        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+        // Under dialogs (MUI modal 1300), so a dialog opened right after a toast is not covered.
+        sx={{ top: { xs: 'calc(var(--appbar-h, 56px) + 8px)', sm: 'calc(var(--appbar-h, 60px) + 8px)' }, zIndex: 1250 }}
         action={
           toast?.options?.actionLabel ? (
             <Button

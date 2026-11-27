@@ -39,6 +39,33 @@ export function keyMarker(p: Patient): string | undefined {
   return undefined;
 }
 
+/** A patient fact as a chip in the meeting header (SR26): tumour type, stage, biomarkers, line. */
+export interface PatientTag {
+  kind: 'tumour' | 'stage' | 'biomarker' | 'line';
+  label: string;
+}
+
+/**
+ * The clinical summary as chips, in the order a clinician says it: "NSCLC", "Stage IVA",
+ * the key biomarkers (a driver mutation or receptor status, then PD-L1), the line of therapy.
+ */
+export function patientTags(p: Patient): PatientTag[] {
+  const c = p.clinical;
+  const dx = primaryDiagnosis(p) ?? p.diagnoses[0];
+  const out: PatientTag[] = [{ kind: 'tumour', label: dx?.short ?? c.cancer }, { kind: 'stage', label: stageLabel(p) }];
+  const bio: string[] = [];
+  if (c.cancer === 'Breast' && c.hr) bio.push(`HR${c.hr === 'positive' ? '+' : '−'}/${c.her2 === 'positive' ? 'HER2+' : c.her2 === 'low' ? 'HER2-low' : 'HER2-0'}`);
+  if (c.ctdna && c.resected) bio.push(`ctDNA ${c.ctdna}`);
+  if (c.kras && c.kras !== 'wild-type') bio.push(`KRAS ${c.kras}`);
+  if (c.egfr === 'mutant') bio.push('EGFR mutant');
+  if (c.alk === 'rearranged') bio.push('ALK+');
+  if (c.pdl1 !== undefined) bio.push(`PD-L1 ${c.pdl1}%`);
+  bio.forEach((label) => out.push({ kind: 'biomarker', label }));
+  const lot = lineOfTherapy(p);
+  if (lot) out.push({ kind: 'line', label: lot });
+  return out;
+}
+
 /** "after platinum + PD-(L)1" style line of therapy summary */
 export function lineOfTherapy(p: Patient): string | undefined {
   const c = p.clinical;

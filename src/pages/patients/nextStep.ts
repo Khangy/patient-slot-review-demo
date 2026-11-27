@@ -152,7 +152,7 @@ export function nextStepFor(view: PatientView, board: Board, trials: Trial[], me
         group: 'coming_up',
         verb: "In Thursday's review",
         status: 'today',
-        sub: `Optimizer proposed slot: ${label(view.decision.openingId)}`,
+        sub: `Proposed slot: ${label(view.decision.openingId)}`,
         tone: 'blue',
         sortDate: TODAY,
       };

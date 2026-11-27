@@ -1,5 +1,8 @@
 // The open decisions from the Patient Slot Review ticket and the Decision-tagged boards.
 // Answers stay in this browser; "Copy answers" puts them on the clipboard as plain text.
+// Nov 24: "Who belongs in the review" and "Which view should the meeting open on" were decided
+// (the agenda rules, By patient first) and left the list; "Who can press Finish meeting" joined it.
+// Nov 25: the label "Blocked" stays for now, and its wording joined the list.
 
 export interface Question {
   id: string;
@@ -13,48 +16,61 @@ export interface Question {
 
 export const QUESTIONS: Question[] = [
   {
+    id: 'finish-meeting',
+    boards: ['SR13'],
+    prompt: 'Who can press Finish meeting?',
+    context:
+      'Finish meeting commits the decisions made since the snapshot, notifies each step owner and lets the site run the next snapshot. Until then the optimizer cannot run again for the site. In this demo anyone can press it.',
+    options: ['Anyone at the meeting (as in the demo)', 'The PI, or whoever chairs the meeting', 'Physicians, admins and org owners', 'Admins and org owners only'],
+    lookAt: { label: 'Patient Slot Review', to: '/slot-review' },
+  },
+  {
+    id: 'blocked-word',
+    boards: ['SR4', 'SR11'],
+    prompt: 'What does the site call a patient who qualifies but got no proposal?',
+    context:
+      'The agenda calls them "Blocked": queued (or added by hand), but the snapshot has no slot for them, with the reason on the row (every slot proposed to others, no open slot, no longer eligible). Is that the word the room uses?',
+    options: ['Blocked (as shown)', 'Waiting', 'No slot yet', 'Something else (add a note)'],
+    lookAt: { label: 'Open Chen, Lillian', to: '/slot-review?patient=p-chen' },
+  },
+  {
     id: 'near-future',
-    boards: ['SR4'],
+    boards: ['SR4', 'SR23'],
     prompt: 'What should count as a slot "opening soon"?',
-    context: 'Slots › Near future shows openings on hold with a date in the next 4 weeks, plus openings on hold with no date set.',
+    context:
+      'Opening soon counts only openings on hold with a date in the next 4 weeks. Openings on hold with no date, or a date further out, read "On hold"; committed slots waiting for consent read "Held for consent".',
     options: ['Next 2 weeks', 'Next 4 weeks (as shown)', 'Next 8 weeks', 'Any date, sorted by date'],
-    lookAt: { label: 'Slots › Near future', to: '/slot-review?slots=soon' },
+    lookAt: { label: 'Trial A by trial', to: '/slot-review?view=trial&trial=t-a' },
   },
   {
     id: 'may-return',
-    boards: ['SR4'],
+    boards: ['SR4', 'SR23'],
     prompt: 'Should slots that might come back show in Near future?',
-    context: 'For example a slot held for a patient who has not consented yet, or a slot held by someone in screening.',
+    context: 'For example a slot held for a patient who has not consented yet ("1 slot may reopen Nov 19 if consent is not reached"), or a slot held by someone in screening.',
     options: ['Yes, with the date it would come back (as shown)', 'No, only openings that will certainly open'],
-    lookAt: { label: 'Slots › Near future', to: '/slot-review?slots=soon' },
-  },
-  {
-    id: 'in-review',
-    boards: ['SR1'],
-    prompt: 'Who belongs in "Patients in review"?',
-    context: 'Today the board lists everyone queued for an opening, plus patients a team member adds by hand with nothing queued.',
-    options: ['Everyone queued, plus patients added by hand (as shown)', 'Only patients the team adds to the meeting'],
+    lookAt: { label: 'Trial A by trial', to: '/slot-review?view=trial&trial=t-a' },
   },
   {
     id: 'watchlist',
-    boards: ['SR1', 'SR4', 'A8'],
+    boards: ['SR4', 'A8'],
     prompt: 'Where should patients who are watching a trial appear?',
-    context: 'Watchers waiting for a slot show under the opening in Near future, next to who is queued for it and who fits.',
-    options: ['Inside Near future and Blocked (as shown)', 'A separate Watchlist tab on the board', 'Both'],
+    context: 'Watchers waiting for a slot show in Near future (the patient detail and By trial), next to who is queued for it and who fits.',
+    options: ['Inside Near future and Blocked (as shown)', 'A separate Watchlist view on the board', 'Both'],
   },
   {
     id: 'names',
     boards: ['A9'],
     prompt: 'Names on a projected meeting screen?',
-    context: 'The Patients list masks names unless the Profile switch is on. The meeting board is likely to be on a shared screen. Try the Names switch above the board.',
+    context: 'The Patients list masks names unless the Profile switch is on. The meeting board is on a shared screen. Try ⋯ › Names on screen, at the top right of the board.',
     options: ['Full names (as today)', 'Meeting form: "Priya N." and the last 4 of the MRN', 'Follow the Profile masking switch'],
     lookAt: { label: 'Patient Slot Review', to: '/slot-review' },
   },
   {
     id: 'steps',
     boards: ['SR3'],
-    prompt: 'The steps after Accept: a fixed chain or free tasks?',
-    context: 'Accepting creates: accepted at the meeting (PI) → consent call (CRC) → book pre-screen labs (RN) → pre-screening opens. Each has a person and a due date.',
+    prompt: 'The steps after Commit to offer: a fixed chain or free tasks?',
+    context:
+      'Commit to offer creates: committed at the meeting (whoever commits) → consent call (CRC) → book pre-screen labs (RN) → pre-screening opens → review results (PI) → screening. Each has a person and a due date.',
     options: ['Fixed chain (as shown)', 'Fixed chain, editable per pairing', 'Free-form tasks'],
   },
   {
@@ -69,14 +85,14 @@ export const QUESTIONS: Question[] = [
     boards: ['SR9', 'A5'],
     prompt: 'Besides seating the most patients, should anything else count when the optimizer plans?',
     context:
-      'Today the app (and this demo) treats every queued slot the same: the plan seats the most patients and ties go to whoever entered the pool first. So Bell, the only patient with KRAS G12C, is proposed for Trial C Cohort 1, which leaves Trial A for Nair and Trial B for Hughes. The matching playground also tries a patient\'s order of choice, slots about to close, and urgency.',
+      'Today the app (and this demo) treats every queued slot the same: the plan seats the most patients and ties go to whoever entered the pool first. So Bell, the only patient with KRAS G12C, is proposed for Trial C Cohort 1, which leaves Trial A for Nair and Trial B for Hughes, and Chen (queued last) waits. The matching playground also tries a patient\'s order of choice, slots about to close, and urgency.',
     options: [
       'No: seat the most, ties by time in the pool (the app today)',
       'Also the patient\'s order of choice (playground: Patient choice)',
       'Also slots about to close (playground: Slot urgency)',
       'Also urgency set by the physician (playground: Patient urgency)',
     ],
-    lookAt: { label: 'Select Bell, Marcus', to: '/slot-review?patient=p-bell' },
+    lookAt: { label: 'Open Bell, Marcus', to: '/slot-review?patient=p-bell' },
   },
   {
     id: 'decline-seniority',
@@ -91,7 +107,7 @@ export const QUESTIONS: Question[] = [
     boards: ['A6'],
     prompt: 'After the team dismisses a proposal, may the optimizer propose it again?',
     context:
-      'In this demo a dismissed pairing stays out until someone undoes it. In the app a dismissal only closes that proposal: the next run (nightly, or Run optimizer) may propose the same patient for the same slot.',
+      'In this demo a dismissed pairing stays out until someone undoes it. In the app a dismissal only closes that proposal: the next run (nightly, or Run snapshot) may propose the same patient for the same slot.',
     options: ['Stays out until the team undoes it (as in the demo)', 'Can come back on the next run (the app today)', 'Comes back only when something changes (staging, a new slot)'],
   },
   {
@@ -105,37 +121,24 @@ export const QUESTIONS: Question[] = [
   {
     id: 'drag-place',
     boards: ['SR5'],
-    prompt: 'When someone drags a patient onto a slot the optimizer gave to someone else, what should happen?',
+    prompt: 'When the room places a patient in a slot the snapshot gave to someone else, what should happen?',
     context:
-      'Try dragging Bell, Marcus onto Trial A › Cohort 1 (say his patient prefers it). The dialog asks why, shows who loses a slot (Nair), then holds the slot like Accept.',
+      'Open Bell, Marcus: under Other slots, Trial A › Cohort 1 says placing him there leaves Nair without a slot. Place here… asks why, shows who loses a slot, then holds the slot like Commit to offer. The snapshot stays fixed, so Nair waits for the next snapshot or a slot the room frees.',
     options: [
-      'Place by hand with a reason; the plan re-seats everyone else around it (as shown)',
+      'Place by hand with a reason; whoever loses the slot waits (as shown)',
       'Only the PI can place by hand',
-      'It becomes a proposal the meeting still has to accept',
+      'It becomes a proposal the meeting still has to commit',
       'Do not allow it: only the optimizer proposes',
     ],
-    lookAt: { label: 'Patient Slot Review', to: '/slot-review' },
+    lookAt: { label: 'Open Bell, Marcus', to: '/slot-review?patient=p-bell' },
   },
   {
     id: 'revert',
     boards: ['SR10'],
-    prompt: 'After a slot is accepted and its steps assigned, how should the team take it back?',
+    prompt: 'After the meeting commits a slot and its steps are assigned, how should the team take it back?',
     context:
-      'Revert… on an accepted card releases the slot and cancels the open steps. The team picks: back to the optimizer (it may propose the same slot again) or release and dismiss with a reason. Try it on Bell after accepting him.',
-    options: [
-      'Ask each time, as shown',
-      'Always back to the optimizer',
-      'Always release and dismiss with a reason',
-      'Only the PI can revert after the consent call',
-    ],
-    lookAt: { label: 'Patient Slot Review', to: '/slot-review' },
-  },
-  {
-    id: 'board-view',
-    boards: ['SR6', 'SR7'],
-    prompt: 'Which view should the meeting open on?',
-    context: 'View (above the board) switches between Cards, Compact, List and Matrix. Selecting a patient or a slot narrows the other lists in every view.',
-    options: ['Cards', 'Compact', 'List', 'Matrix', 'Each person picks, the board remembers'],
+      'During the meeting a decision has a plain Undo. After Finish meeting, Revert… on the committed slot releases it and cancels the open steps; the team picks keep them queued (the next snapshot may offer the same slot again) or release and dismiss with a reason. Try it on Bell after committing him and finishing the meeting.',
+    options: ['Ask each time, as shown', 'Always keep them queued', 'Always release and dismiss with a reason', 'Only the PI can revert after the consent call'],
     lookAt: { label: 'Patient Slot Review', to: '/slot-review' },
   },
   {

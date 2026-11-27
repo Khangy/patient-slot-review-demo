@@ -87,7 +87,7 @@ export function trialOpenNow(board: Board, trialId: string): number {
 /** Other eligible patients queued for this opening and still wanting it (not placed elsewhere). */
 export function othersQueued(ov: OpeningView, patientId: string): number {
   return ov.candidates.filter(
-    (c) => c.patientId !== patientId && (c.status === 'proposed' || c.status === 'next_in_line' || c.status === 'queued' || c.status === 'accepted' || c.status === 'pre_screening'),
+    (c) => c.patientId !== patientId && (c.status === 'proposed' || c.status === 'next_in_line' || c.status === 'queued' || c.status === 'accepted' || c.status === 'pre_screening' || c.status === 'screening'),
   ).length;
 }
 
@@ -109,11 +109,12 @@ export function reviewStatusFor(
   const p = view.patient;
   const fx = view.fixedPairing;
   if (fx && fx.openingId === openingId) {
-    return fx.status === 'accepted' ? { text: 'Accepted at the meeting', tone: 'green' } : { text: 'Pre-screening', tone: 'purple' };
+    if (fx.status === 'screening') return { text: 'Screening', tone: 'indigo' };
+    return fx.status === 'accepted' ? { text: 'Committed to offer at the meeting', tone: 'green' } : { text: 'Pre-screening', tone: 'purple' };
   }
   const dismissed = pairings.find((pr) => pr.patientId === p.id && pr.openingId === openingId && pr.status === 'dismissed');
   if (dismissed) return { text: `Dismissed: ${dismissReasonLabel(dismissed.dismissReason).toLowerCase()}`, tone: 'grey' };
-  if (view.decision?.kind === 'proposed' && view.decision.openingId === openingId) return { text: "Optimizer proposed slot in Thursday's review", tone: 'blue' };
+  if (view.decision?.kind === 'proposed' && view.decision.openingId === openingId) return { text: "Proposed slot in Thursday's review", tone: 'blue' };
   const ov = board.openingById[openingId];
   if (!ov) return undefined;
   if (ov.opening.state === 'on_hold') return { text: 'Opening on hold', tone: 'amber' };
@@ -122,8 +123,9 @@ export function reviewStatusFor(
   switch (c.status) {
     case 'not_eligible':
       return { text: 'Not eligible now', tone: 'red' };
-    case 'placed_elsewhere':
-      return { text: 'Optimizer proposed another of their slots', tone: 'grey' };
+    case 'proposed_elsewhere':
+    case 'committed_elsewhere':
+      return { text: c.status === 'committed_elsewhere' ? 'Committed to another of their slots' : 'Proposed for another of their slots', tone: 'grey' };
     case 'next_in_line':
     case 'queued':
       if (ov.openNow === 0) return { text: 'No open slot here', tone: 'red' };

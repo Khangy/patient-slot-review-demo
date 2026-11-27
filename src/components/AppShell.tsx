@@ -25,7 +25,7 @@ import TuneIcon from '@mui/icons-material/Tune';
 import QuestionAnswerOutlinedIcon from '@mui/icons-material/QuestionAnswerOutlined';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router';
 import { useStore } from '@/state/store';
 import { TEAM, SITE_NAME } from '@/domain/seed';
@@ -34,12 +34,14 @@ import { PersonAvatar } from './ui';
 import { QuestionsDrawer, answeredCount } from '@/feedback/QuestionsDrawer';
 import { QUESTIONS } from '@/feedback/questions';
 import { useToast } from './Toast';
+import { resetV1 } from '@v1/reset';
 
 const ABOUT_KEY = 'psr-demo-about-seen';
 
-function NavButton({ to, children }: { to: string; children: ReactNode }) {
+/** `section`: the path prefix the tab stands for, when it is not `to` itself. */
+function NavButton({ to, section = to, children }: { to: string; section?: string; children: ReactNode }) {
   const loc = useLocation();
-  const active = loc.pathname === to || loc.pathname.startsWith(`${to}/`);
+  const active = loc.pathname === section || loc.pathname.startsWith(`${section}/`);
   return (
     <Button
       component={NavLink}
@@ -75,11 +77,16 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
           </Typography>
           <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { mb: 0.5 } }}>
             <li>
-              <b>Viewing as</b> (top right) switches between the PI, a physician, the CRC and the research nurse, so "Assigned to: Me" shows each person's steps.
+              <b>Viewing as</b> (top right) switches between the PI, a physician, the CRC and the research nurse, so the agenda filter's "Next steps assigned to" shows each person's steps.
             </li>
             <li>
-              On <b>Patient Slot Review</b>, drag a patient card onto a slot to accept or place them, and use <b>View</b> to switch between Cards, Compact, List
-              and Matrix.
+              <b>Patient Slot Review</b> has one view switch: <b>By patient</b> walks the agenda one patient at a time, grouped by main physician (Previous / Next,
+              or J and K), <b>By trial</b> walks the trials the same way, and <b>Matrix</b> shows every patient against every open slot. <b>Finish meeting</b> commits
+              the decisions, and its button becomes Run snapshot for the next meeting.
+            </li>
+            <li>
+              <b>Slot Review (Nov 20)</b> is the earlier board, as it was on GitHub Pages before the Nov 24 and 25 changes, kept for comparison. It has its own
+              data, so a decision made there does not show on the new board or the Patients tab.
             </li>
             <li>
               <b>Design notes</b> puts a small board number (07, A4, SR2…) next to each change, with what it looked like before.
@@ -87,7 +94,7 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
             <li>
               <b>Questions for you</b> lists the open decisions. Answers stay in this browser; Copy answers sends them back.
             </li>
-            <li>Everything you click (accept, dismiss, queue, restage) changes the data. <b>Reset demo</b> in the settings menu restores the starting point.</li>
+            <li>Everything you click (commit, dismiss, queue, restage) changes the data. <b>Reset demo</b> in the settings menu restores the starting point.</li>
           </Box>
         </Stack>
       </DialogContent>
@@ -128,9 +135,22 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const unanswered = QUESTIONS.length - answeredCount(state.feedback);
 
+  // Pages that fill the window (Patient Slot Review) size themselves below the app bar, which
+  // wraps to two lines on narrow screens.
+  const barRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const set = () => document.documentElement.style.setProperty('--appbar-h', `${el.getBoundingClientRect().height}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default', display: 'flex', flexDirection: 'column' }}>
-      <AppBar position="sticky" elevation={0} sx={{ top: 'env(safe-area-inset-top, 0px)', bgcolor: '#1E293B', color: '#fff', backgroundImage: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+      <AppBar ref={barRef} position="sticky" elevation={0} sx={{ top: 'env(safe-area-inset-top, 0px)', bgcolor: '#1E293B', color: '#fff', backgroundImage: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
         <Toolbar sx={{ gap: 1, flexWrap: 'wrap', py: { xs: 1, md: 0 }, minHeight: { xs: 56, md: 60 } }}>
           <Stack direction="row" alignItems="baseline" spacing={1} sx={{ mr: 1 }}>
             <Typography sx={{ fontWeight: 700, letterSpacing: '-0.01em', color: '#5EEAD4', fontSize: 18 }}>SphinxMatch</Typography>
@@ -138,6 +158,13 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Stack>
           <NavButton to="/patients">Patients</NavButton>
           <NavButton to="/slot-review">Patient Slot Review</NavButton>
+          <Tooltip title="The earlier board, as it was on GitHub Pages on Nov 20, for comparison. It keeps its own data.">
+            <span>
+              <NavButton to="/v1/slot-review" section="/v1">
+                Slot Review (Nov 20)
+              </NavButton>
+            </span>
+          </Tooltip>
           <Box sx={{ flex: 1 }} />
           <Tooltip title="Every date in the demo is relative to this Thursday meeting">
             <Typography sx={{ fontSize: 12.5, color: 'rgba(255,255,255,0.75)', display: { xs: 'none', lg: 'block' }, mr: 1 }}>
@@ -239,7 +266,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Dialog open={confirmReset} onClose={() => setConfirmReset(false)}>
         <DialogTitle>Reset the demo?</DialogTitle>
         <DialogContent>
-          <Typography>Every accept, dismiss, queue, status and staging change goes back to the start of the meeting. Your answers to the questions are kept.</Typography>
+          <Typography>
+            Every commit, dismissal, queue, status and staging change goes back to the start of the meeting, on both slot review tabs. Your answers to the
+            questions are kept.
+          </Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirmReset(false)}>Cancel</Button>
@@ -248,6 +278,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             color="error"
             onClick={() => {
               actions.resetDemo();
+              resetV1();
               setConfirmReset(false);
               toast('Demo reset to the 8:14 AM meeting snapshot.');
             }}

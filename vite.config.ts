@@ -12,7 +12,10 @@ export default defineConfig(({ mode }) => {
     base: './',
     plugins: inline ? [react(), viteSingleFile()] : [react()],
     resolve: {
-      alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
+      alias: {
+        '@v1': fileURLToPath(new URL('./src/v1', import.meta.url)),
+        '@': fileURLToPath(new URL('./src', import.meta.url)),
+      },
     },
     build: {
       outDir: mode === 'single' ? 'dist-single' : mode === 'artifact' ? 'dist-artifact' : 'dist',

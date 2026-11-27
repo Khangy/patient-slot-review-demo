@@ -4,7 +4,7 @@ import ViewColumnOutlinedIcon from '@mui/icons-material/ViewColumnOutlined';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { PatientView } from '@/domain/board';
-import { fmtWeekday, relDays } from '@/domain/dates';
+import { fmtTime, fmtWeekday, relDays } from '@/domain/dates';
 import { labelFor, member } from '@/domain/names';
 import { useStore } from '@/state/store';
 import { PersonTag, ToneChip, useTone } from '@/components/ui';
@@ -30,11 +30,18 @@ function ReviewStrip({ view }: { view: PatientView }) {
   const step = view.openStep?.step;
 
   let body: ReactNode;
-  if (fx) {
+  if (view.removing) {
+    body = (
+      <Typography variant="body2">
+        <b>Removing at Finish:</b> removed from the review at {fmtTime(view.removing.at)} by {member(view.removing.by).short}. Not seeking when the meeting finishes; Undo is
+        on the review until then.
+      </Typography>
+    );
+  } else if (fx) {
     body = (
       <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 0.5 }}>
         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-          {fx.status === 'accepted' ? 'Accepted' : 'Pre-screening'}: {label(fx.openingId)}
+          {fx.status === 'accepted' ? 'Committed' : fx.status === 'screening' ? 'Screening' : 'Pre-screening'}: {label(fx.openingId)}
         </Typography>
         {step ? (
           <>
@@ -58,7 +65,7 @@ function ReviewStrip({ view }: { view: PatientView }) {
   } else if (view.decision?.kind === 'proposed') {
     body = (
       <Typography variant="body2">
-        <b>Optimizer proposed slot:</b> {label(view.decision.openingId)}. The team accepts or dismisses it at the meeting.
+        <b>Proposed slot:</b> {label(view.decision.openingId)}. The team commits to offer or dismisses it at the meeting.
       </Typography>
     );
   } else if (view.blocked) {

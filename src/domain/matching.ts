@@ -6,12 +6,23 @@ import type { CancerType, Clinical, Patient, Trial, Opening } from './types';
 
 export type CheckOutcome = 'met' | 'not_met' | 'unknown';
 
+/**
+ * What a criterion is about, for the rationale chips (SR26): tumour type and biomarkers get a
+ * category color; stage, line of therapy and the rest are neutral.
+ */
+export type CriterionKind = 'tumour' | 'biomarker' | 'stage' | 'line' | 'other';
+
 export interface CheckResult {
   label: string; // "Stage"
   trialWants: string; // "Stage IV"
   patientHas: string; // "Stage IIIC"
   outcome: CheckOutcome;
   isStage?: boolean;
+  kind: CriterionKind;
+  /** the chip label: "KRAS G12C", "EGFR/ALK neg", "Stage IV" */
+  short: string;
+  /** a "no X" criterion: shown outlined, never filled as a target */
+  exclusion?: boolean;
 }
 
 export type MatchResult = 'eligible' | 'pending_review' | 'needs_status_change' | 'not_eligible';
@@ -30,6 +41,11 @@ export interface Match {
 interface Criterion {
   label: string;
   wants: string;
+  kind: CriterionKind;
+  short: string;
+  exclusion?: boolean;
+  /** any solid tumor: covers every cancer type, so a trial with it is about solid tumors */
+  broad?: boolean;
   isStage?: boolean;
   check: (c: Clinical) => { outcome: CheckOutcome; has: string };
 }
@@ -53,15 +69,20 @@ const yes = (has: string) => ({ outcome: 'met' as const, has });
 const no = (has: string) => ({ outcome: 'not_met' as const, has });
 const unknown = (has: string) => ({ outcome: 'unknown' as const, has });
 
-const cancerIn = (types: CancerType[], wants?: string): Criterion => ({
+const cancerIn = (types: CancerType[], wants?: string, short?: string): Criterion => ({
   label: 'Diagnosis',
   wants: wants ?? types.map((t) => CANCER_LABEL[t]).join(' or '),
+  kind: 'tumour',
+  short: short ?? types.join(' / '),
   check: (c) => (types.includes(c.cancer) ? yes(diagnosisLabel(c)) : no(diagnosisLabel(c))),
 });
 
 const anySolidTumor: Criterion = {
   label: 'Diagnosis',
   wants: 'Advanced solid tumor',
+  kind: 'tumour',
+  short: 'Any solid tumor',
+  broad: true,
   check: (c) => yes(diagnosisLabel(c)),
 };
 
@@ -74,6 +95,8 @@ const stageIn = (groups: ('II' | 'III' | 'IV')[]): Criterion => {
   return {
     label: 'Stage',
     wants,
+    kind: 'stage',
+    short: wants,
     isStage: true,
     check: (c) => {
       if (!c.stage) return unknown('not staged yet');
@@ -86,6 +109,8 @@ const stageIn = (groups: ('II' | 'III' | 'IV')[]): Criterion => {
 const histologyIs = (kind: 'squamous' | 'non-squamous'): Criterion => ({
   label: 'Histology',
   wants: kind === 'squamous' ? 'Squamous' : 'Non-squamous',
+  kind: 'tumour',
+  short: kind === 'squamous' ? 'Squamous' : 'Non-squamous',
   check: (c) => {
     if (!c.histology) return unknown('not recorded');
     const isSq = c.histology === 'squamous';
@@ -100,6 +125,8 @@ const KRAS_ROUTINE: CancerType[] = ['NSCLC', 'Colorectal', 'Pancreatic'];
 const krasG12C: Criterion = {
   label: 'KRAS',
   wants: 'G12C mutation',
+  kind: 'biomarker',
+  short: 'KRAS G12C',
   check: (c) => {
     if (!c.kras) return KRAS_ROUTINE.includes(c.cancer) ? unknown('not tested') : no(`not tested (not routine for ${CANCER_LABEL[c.cancer].toLowerCase()})`);
     return c.kras === 'G12C' ? yes('G12C detected') : no(c.kras === 'wild-type' ? 'wild-type' : `${c.kras}, not G12C`);
@@ -109,6 +136,9 @@ const krasG12C: Criterion = {
 const noEgfrAlk: Criterion = {
   label: 'EGFR / ALK',
   wants: 'No EGFR or ALK alteration',
+  kind: 'biomarker',
+  short: 'EGFR/ALK neg',
+  exclusion: true,
   check: (c) => {
     if (c.egfr === 'mutant') return no('EGFR mutant');
     if (c.alk === 'rearranged') return no('ALK rearranged');
@@ -123,18 +153,24 @@ const noEgfrAlk: Criterion = {
 const pdl1AtLeast = (pct: number): Criterion => ({
   label: 'PD-L1',
   wants: `TPS ≥${pct}%`,
+  kind: 'biomarker',
+  short: `PD-L1 ≥${pct}%`,
   check: (c) => (c.pdl1 === undefined ? unknown('not tested') : c.pdl1 >= pct ? yes(`TPS ${c.pdl1}%`) : no(`TPS ${c.pdl1}%`)),
 });
 
 const firstLine: Criterion = {
   label: 'Line of therapy',
   wants: 'First line for metastatic disease',
+  kind: 'line',
+  short: '1st line',
   check: (c) => (c.firstLine ? yes('no treatment for metastatic disease yet') : no('already treated for metastatic disease')),
 };
 
 const afterPlatinumIO: Criterion = {
   label: 'Prior therapy',
   wants: 'After platinum chemo and a PD-(L)1 inhibitor',
+  kind: 'line',
+  short: 'After platinum + PD-(L)1',
   check: (c) =>
     c.afterPlatinumIO
       ? yes('progressed after platinum + PD-(L)1')
@@ -144,12 +180,16 @@ const afterPlatinumIO: Criterion = {
 const afterStandardCrc: Criterion = {
   label: 'Prior therapy',
   wants: 'After fluoropyrimidine, oxaliplatin and irinotecan',
+  kind: 'line',
+  short: 'After FOLFOX + FOLFIRI',
   check: (c) => (c.afterStandardCrc ? yes('progressed after FOLFOX and FOLFIRI') : no('standard lines not completed')),
 };
 
 const afterStandardTherapy: Criterion = {
   label: 'Prior therapy',
   wants: 'After standard therapy for the disease',
+  kind: 'line',
+  short: 'After standard therapy',
   check: (c) => {
     if (c.afterPlatinumIO) return yes('progressed after platinum + PD-(L)1');
     if (c.afterStandardCrc) return yes('progressed after FOLFOX and FOLFIRI');
@@ -161,6 +201,8 @@ const afterStandardTherapy: Criterion = {
 const hrPosHer2Neg: Criterion = {
   label: 'HR / HER2',
   wants: 'HR-positive, HER2-negative (0 or low)',
+  kind: 'biomarker',
+  short: 'HR+ / HER2-neg',
   check: (c) => {
     if (!c.hr || !c.her2) return unknown('receptor status not in the record');
     const has = `HR${c.hr === 'positive' ? '+' : '−'}, HER2-${c.her2 === 'positive' ? 'positive' : c.her2 === 'low' ? 'low' : '0'}`;
@@ -172,30 +214,41 @@ const hrPosHer2Neg: Criterion = {
 const breastSubtypeIfBreast: Criterion = {
   label: 'Subtype',
   wants: 'Breast: HR-positive, HER2-negative',
+  kind: 'biomarker',
+  short: 'Breast: HR+ / HER2-neg',
   check: (c) => (c.cancer === 'Breast' ? hrPosHer2Neg.check(c) : yes('not breast (no subtype rule)')),
 };
 
 const afterEndocrineCdk: Criterion = {
   label: 'Prior therapy',
   wants: 'After endocrine therapy + a CDK4/6 inhibitor',
+  kind: 'line',
+  short: 'After ET + CDK4/6',
   check: (c) => (c.afterEndocrineCdk ? yes('progressed on endocrine + CDK4/6 inhibitor') : no('no CDK4/6 inhibitor yet')),
 };
 
 const noPriorTopoAdc: Criterion = {
   label: 'Prior ADC',
   wants: 'No prior topoisomerase-I ADC',
+  kind: 'line',
+  short: 'No prior topo-I ADC',
+  exclusion: true,
   check: (c) => (c.priorTopoAdc ? no('prior topoisomerase-I ADC') : yes('none')),
 };
 
 const priorTopoAdc: Criterion = {
   label: 'Prior ADC',
   wants: 'After a topoisomerase-I ADC (T-DXd or sacituzumab)',
+  kind: 'line',
+  short: 'After topo-I ADC',
   check: (c) => (c.priorTopoAdc ? yes('prior topoisomerase-I ADC') : no('none')),
 };
 
 const resectedCtdna: Criterion = {
   label: 'ctDNA',
   wants: 'Detected after complete resection',
+  kind: 'biomarker',
+  short: 'ctDNA+ after resection',
   check: (c) => {
     if (!c.resected) return no('not resected');
     if (!c.ctdna) return unknown('post-op ctDNA not in the record');
@@ -226,7 +279,7 @@ export const CRITERIA: Record<string, Criterion[]> = {
   'spx-a1': [cancerIn(['Breast']), stageIn(['IV']), hrPosHer2Neg, afterEndocrineCdk, priorTopoAdc],
   'spx-a2': [cancerIn(['Breast']), stageIn(['IV']), hrPosHer2Neg, afterEndocrineCdk, noPriorTopoAdc],
   'spx-b': [cancerIn(['NSCLC']), stageIn(['IV']), afterPlatinumIO],
-  'ctdna-all': [cancerIn(['Colorectal'], 'Colon cancer'), stageIn(['II', 'III']), resectedCtdna],
+  'ctdna-all': [cancerIn(['Colorectal'], 'Colon cancer', 'Colon'), stageIn(['II', 'III']), resectedCtdna],
 };
 
 /** The facts the last match run used (board 13: stale until re-checked). */
@@ -238,7 +291,7 @@ export function matchOpening(clinical: Clinical, opening: Opening): Match {
   const criteria = CRITERIA[opening.id] ?? [];
   const checks: CheckResult[] = criteria.map((cr) => {
     const r = cr.check(clinical);
-    return { label: cr.label, trialWants: cr.wants, patientHas: r.has, outcome: r.outcome, isStage: cr.isStage };
+    return { label: cr.label, trialWants: cr.wants, patientHas: r.has, outcome: r.outcome, isStage: cr.isStage, kind: cr.kind, short: cr.short, exclusion: cr.exclusion };
   });
   const notMet = checks.filter((c) => c.outcome === 'not_met');
   const unknowns = checks.filter((c) => c.outcome === 'unknown');
@@ -266,3 +319,49 @@ export function matchPatient(p: Patient, trials: Trial[]): Match[] {
 }
 
 export const isFit = (m?: Match) => m?.result === 'eligible' || m?.result === 'pending_review';
+
+// ── Rationale chips (SR26) ──────────────────────────────────────────────
+
+/** A criterion as a chip, with no patient: what a cohort or a trial is about. */
+export interface CriterionTag {
+  kind: CriterionKind;
+  short: string;
+  /** the criterion in full, for the tooltip */
+  wants: string;
+  exclusion?: boolean;
+  broad?: boolean;
+}
+
+/** Tumour type and biomarker criteria get a category color; the rest stay neutral. */
+export const isCategory = (kind: CriterionKind) => kind === 'tumour' || kind === 'biomarker';
+
+/** The chip labels of diagnosis criteria (cancer types), as opposed to histology. */
+const DIAGNOSIS_SHORTS = new Set(
+  Object.values(CRITERIA)
+    .flat()
+    .filter((c) => c.label === 'Diagnosis')
+    .map((c) => c.short),
+);
+
+/** A cohort's tumour type and biomarker chips, in criteria order. */
+export function openingTags(openingId: string): CriterionTag[] {
+  return (CRITERIA[openingId] ?? [])
+    .filter((c) => isCategory(c.kind))
+    .map((c) => ({ kind: c.kind, short: c.short, wants: c.wants, exclusion: c.exclusion, broad: c.broad }));
+}
+
+/**
+ * A trial's chips, derived from its cohorts: the tumour type and biomarker chips every cohort
+ * shares. When the cohorts differ on tumour type, "Any solid tumor" covers them if one cohort
+ * takes any solid tumor; otherwise each cancer type is listed once.
+ */
+export function trialTags(trial: Trial): CriterionTag[] {
+  const per = trial.openings.map((o) => openingTags(o.id));
+  if (!per.length) return [];
+  const shared = per[0].filter((t) => per.every((list) => list.some((x) => x.short === t.short)));
+  if (shared.some((t) => t.kind === 'tumour')) return shared;
+  const diagnoses = per.flat().filter((t) => t.kind === 'tumour' && (t.broad || DIAGNOSIS_SHORTS.has(t.short)));
+  const broad = diagnoses.find((t) => t.broad);
+  const tumour = broad ? [broad] : diagnoses.filter((t, i) => diagnoses.findIndex((x) => x.short === t.short) === i);
+  return [...tumour, ...shared];
+}

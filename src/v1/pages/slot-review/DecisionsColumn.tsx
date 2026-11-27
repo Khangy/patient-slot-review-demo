@@ -2,15 +2,15 @@ import { Box, Button, Collapse, Link, TextField } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import type { Step } from '@/domain/types';
-import { alternativesFor, dismissReasonLabel, lastUndoableStep, placeReasonLabel, type Blocked, type Decision } from '@/domain/board';
-import { fmtWeekday, fmtWhen } from '@/domain/dates';
-import { findOpening, labelFor, member } from '@/domain/names';
-import { useStore } from '@/state/store';
-import { useToast } from '@/components/Toast';
-import { PersonTag, ToneChip, useTones, type ToneName } from '@/components/ui';
-import { BLOCKED, DECISION } from '@/components/statusMeta';
-import { DesignNote } from '@/notes/DesignNote';
+import type { Step } from '@v1/domain/types';
+import { alternativesFor, dismissReasonLabel, lastUndoableStep, placeReasonLabel, type Blocked, type Decision } from '@v1/domain/board';
+import { fmtWeekday, fmtWhen } from '@v1/domain/dates';
+import { findOpening, labelFor, member } from '@v1/domain/names';
+import { useStore } from '@v1/state/store';
+import { useToast } from '@v1/components/Toast';
+import { PersonTag, ToneChip, useTones, type ToneName } from '@v1/components/ui';
+import { BLOCKED, DECISION } from '@v1/components/statusMeta';
+import { DesignNote } from '@v1/notes/DesignNote';
 import { currentStep, dueInfo, dueThisWeek, openStepsFor, useBoardUi } from './boardUi';
 import { CardBox, clampSx, Column, GroupLabel, ListFrame, Muted, ReduceBar, Row, Segmented } from './parts';
 import { StepDot } from './dialogs';
@@ -521,7 +521,7 @@ function BlockedCard({ b, narrowed, dense, list }: { b: Blocked; narrowed: boole
             </Button>
           ) : null}
           {b.reason === 'no_longer_eligible' ? (
-            <Button size="small" variant="outlined" onClick={() => navigate(`/patients/${b.patientId}?tab=options`)}>
+            <Button size="small" variant="outlined" onClick={() => navigate(`/v1/patients/${b.patientId}?tab=options`)}>
               Review the queue
             </Button>
           ) : null}
@@ -537,7 +537,7 @@ function BlockedCard({ b, narrowed, dense, list }: { b: Blocked; narrowed: boole
               Undo dismiss
             </Button>
           ) : null}
-          <Link component="button" type="button" variant="body2" onClick={() => navigate(`/patients/${b.patientId}`)}>
+          <Link component="button" type="button" variant="body2" onClick={() => navigate(`/v1/patients/${b.patientId}`)}>
             Open chart
           </Link>
         </Row>

@@ -1,65 +1,55 @@
-import {
-  Box,
-  Button,
-  ButtonBase,
-  IconButton,
-  Link,
-  Paper,
-  ListItemIcon,
-  ListItemText,
-  Menu,
-  MenuItem,
-  ToggleButton,
-  ToggleButtonGroup,
-  Tooltip,
-  Typography,
-  useMediaQuery,
-  useTheme,
-} from '@mui/material';
-import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
+import { Box, Button, Divider, IconButton, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Paper, Switch, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
 import CheckIcon from '@mui/icons-material/Check';
-import CloseIcon from '@mui/icons-material/Close';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
-import GridOnIcon from '@mui/icons-material/GridOn';
-import ViewAgendaOutlinedIcon from '@mui/icons-material/ViewAgendaOutlined';
-import ViewHeadlineIcon from '@mui/icons-material/ViewHeadline';
-import ViewListIcon from '@mui/icons-material/ViewList';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link as RouterLink, useSearchParams } from 'react-router';
-import type { BoardNames, BoardView, UserId } from '@/domain/types';
-import { placeCheck } from '@/domain/board';
-import { TEAM, SITE_NAME } from '@/domain/seed';
-import { fmtTime, fmtWeekday, TODAY } from '@/domain/dates';
-import { boardMrn, boardName, member } from '@/domain/names';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
+import type { BoardNames, UserId } from '@/domain/types';
+import { TEAM } from '@/domain/seed';
+import { fmtTime } from '@/domain/dates';
+import { boardMrn, boardName, lastFirst, member } from '@/domain/names';
 import { useStore } from '@/state/store';
 import { useToast } from '@/components/Toast';
-import { PersonAvatar, useTone, useTones, type ToneName } from '@/components/ui';
+import { useTone, useTones } from '@/components/ui';
 import { DesignNote } from '@/notes/DesignNote';
-import { BoardUiContext, useBoardUi, type Assigned, type BoardUi, type DecisionsTab, type SlotsTab } from './boardUi';
-import { pairApplies } from './reduce';
-import { PatientsColumn } from './PatientsColumn';
-import { SlotsColumn } from './SlotsColumn';
-import { DecisionsColumn } from './DecisionsColumn';
-import { ExportSummaryDialog } from './dialogs';
+import { BoardUiContext, DETAIL_HEADING_ID, useBoardUi, type AgendaFilter, type BoardUi, type BoardView, type StepsFor } from './boardUi';
+import { buildAgenda } from './agenda';
+import { buildRail } from './rail';
+import { AgendaList } from './AgendaList';
+import { TrialRail } from './TrialRail';
+import { PatientDetail } from './PatientDetail';
+import { TrialView } from './TrialView';
+import { MeetingLogBar } from './MeetingLog';
+import { ExportSummaryDialog, FinishMeetingDialog, RunSnapshotDialog } from './dialogs';
 import { MatrixView } from './MatrixView';
-import { BoardActionsProvider, useBoardActions } from './BoardActions';
-import { DragProvider } from './dnd';
+import { BoardActionsProvider } from './BoardActions';
+import { TIP_SLOT } from './parts';
 
-// Patient Slot Review (SR1-SR4): one board for the Thursday New Patient Meeting. Patients,
-// slots (now and near future) and the optimizer's decisions, connected by one selection.
+// Patient Slot Review: the Thursday New Patient Meeting on one projected screen (SR11). The
+// shell follows the app's Preliminary Slot Allocation Chart: a narrow left column and one large
+// detail pane. One explicit view switch (SR20): By patient walks the agenda (grouped by main
+// physician, frozen at the snapshot, SR16), By trial walks the trial rail (SR19), Matrix shows
+// every agenda patient against every open slot. The meeting log sits collapsed at the bottom
+// (SR15). Run snapshot freezes the plan until Finish meeting (SR13); after it the board is
+// read-only until the next snapshot (SR18).
 
 const TEAM_IDS = TEAM.map((m) => m.id) as string[];
+const FILTERS: AgendaFilter[] = ['decide', 'blocked', 'progress', 'decided'];
+const LARGE = 1.2;
 
 export function SlotReviewPage() {
   const { state, board } = useStore();
-  const theme = useTheme();
-  const wide = useMediaQuery(theme.breakpoints.up('md'));
   const [params, setParams] = useSearchParams();
   const settings = state.settings;
+  const [query, setQueryState] = useState('');
+  const [trialQuery, setTrialQuery] = useState('');
+  // By trial opened from a patient: "Back to" returns to them. Not in the URL: it is only a way back.
+  const [cameFrom, setCameFrom] = useState<string | null>(null);
+  const lastTrial = useRef<string | null>(null);
 
   // react-router's functional setSearchParams reads the params from the last render, so two
-  // calls in one click (e.g. setAssigned then setDecisionsTab) would overwrite each other.
-  // Patches made in the same tick are merged and written once.
+  // calls in one click would overwrite each other. Patches made in the same tick are merged.
   const pending = useRef<Record<string, string | null> | null>(null);
   const setParam = useCallback(
     (patch: Record<string, string | null>) => {
@@ -87,485 +77,448 @@ export function SlotReviewPage() {
     [setParams],
   );
 
+  const viewParam = params.get('view');
+  const view: BoardView = viewParam === 'trial' || viewParam === 'matrix' ? viewParam : 'patient';
+  const filterParam = params.get('filter');
+  const filter: AgendaFilter = FILTERS.includes(filterParam as AgendaFilter) ? (filterParam as AgendaFilter) : 'all';
+  const stepsParam = params.get('steps');
+  const stepsFor: StepsFor = stepsParam && TEAM_IDS.includes(stepsParam) ? (stepsParam as UserId) : 'everyone';
   const pidParam = params.get('patient');
+
+  const nameOf = useCallback(
+    (id: string) => {
+      const p = board.patientById[id]?.patient;
+      return p ? boardName(p, settings.boardNames, settings.showPii) : id;
+    },
+    [board, settings.boardNames, settings.showPii],
+  );
+  const mrnOf = useCallback(
+    (id: string) => {
+      const p = board.patientById[id]?.patient;
+      return p ? boardMrn(p, settings.boardNames, settings.showPii) : '';
+    },
+    [board, settings.boardNames, settings.showPii],
+  );
+  // chips: the last name when the screen shows full names, else the screen's own (shorter or masked) form
+  const shortOf = useCallback(
+    (id: string) => {
+      const p = board.patientById[id]?.patient;
+      if (!p) return id;
+      const shown = boardName(p, settings.boardNames, settings.showPii);
+      return shown === lastFirst(p) ? p.last : shown;
+    },
+    [board, settings.boardNames, settings.showPii],
+  );
+
+  // The agenda keeps the selected patient listed after a decision moves them out of the filter.
+  // Changing the filter or the search picks the first patient of the new list, or nobody.
+  const selected = pidParam && board.patientById[pidParam] ? pidParam : null;
+  const keep = selected && board.patientById[selected]?.agenda ? selected : null;
+  const { groups, order } = useMemo(() => buildAgenda(board, { filter, query, stepsFor, nameOf, keep }), [board, filter, query, stepsFor, nameOf, keep]);
+  const fullOrder = useMemo(() => board.agendaOrder.map((e) => e.patientId), [board]);
+  const patientId = selected ?? order[0] ?? null;
+
+  const firstOf = useCallback(
+    (o: { filter?: AgendaFilter; query?: string; stepsFor?: StepsFor }) => {
+      const next = buildAgenda(board, { filter: o.filter ?? filter, query: o.query ?? query, stepsFor: o.stepsFor ?? stepsFor, nameOf }).order;
+      return patientId && next.includes(patientId) ? patientId : next[0] ?? null;
+    },
+    [board, filter, query, stepsFor, nameOf, patientId],
+  );
+
+  // By trial: the rail, and the trial in the pane (the first of the rail when none is chosen).
+  const trialParam = params.get('trial');
+  const validTrial = view === 'trial' && trialParam && state.trials.some((t) => t.id === trialParam) ? trialParam : null;
+  const rail = useMemo(() => buildRail(board, state, trialQuery, validTrial), [board, state, trialQuery, validTrial]);
+  const trialId = view === 'trial' ? validTrial ?? rail.order[0] ?? null : null;
+  if (trialId) lastTrial.current = trialId;
   const oidParam = params.get('opening');
-  const selPid = pidParam && board.patientById[pidParam] ? pidParam : null;
-  const selOid = oidParam && board.openingById[oidParam] ? oidParam : null;
-  const slotsTab: SlotsTab = params.get('slots') === 'soon' ? 'soon' : 'now';
-  const decisionsTab: DecisionsTab = params.get('decisions') === 'blocked' ? 'blocked' : 'tracking';
-  const assignedParam = params.get('assigned');
-  const assigned: Assigned = assignedParam && TEAM_IDS.includes(assignedParam) ? (assignedParam as UserId) : 'everyone';
+  const openingId = trialId && oidParam && board.openingById[oidParam]?.trial.id === trialId ? oidParam : null;
+
+  // The rail lists undecided trials first, so a decision can move the selected trial down. J / K
+  // walk the order as it was when the trial was selected, so the next trial is never skipped.
+  const walk = useRef<{ key: string; order: string[] }>({ key: '', order: [] });
+  const walkKey = `${trialId}|${trialQuery}|${rail.order.length}`;
+  if (walk.current.key !== walkKey || (trialId && !walk.current.order.includes(trialId))) walk.current = { key: walkKey, order: rail.order };
+  const trialOrder = walk.current.order;
+
+  const m = state.meeting;
+  const locked = m.status !== 'open';
+  const lockReason = locked
+    ? `The meeting finished at ${fmtTime(m.finishedAt ?? m.snapshotAt)}${m.finishedBy ? ` (${member(m.finishedBy).short})` : ''}. Run snapshot to start the next one.`
+    : '';
 
   const ui = useMemo<BoardUi>(
     () => ({
-      selection: { patientId: selPid, openingId: selOid },
-      hasSelection: !!(selPid || selOid),
-      // SR8: a patient and a slot can be selected together; the other one stays only while it applies.
-      selectPatient: (id) =>
-        setParam(selPid === id ? { patient: null } : { patient: id, opening: selOid && pairApplies(board, id, selOid) ? selOid : null }),
-      focusPatient: (id) => setParam({ patient: id, opening: null }),
-      selectOpening: (id) =>
-        setParam(
-          selOid === id ? { opening: null } : { opening: id, patient: selPid && pairApplies(board, selPid, id) ? selPid : null, slots: null },
-        ),
-      selectPair: (patientId, openingId) => setParam({ patient: patientId, opening: openingId, slots: null }),
-      clearPatient: () => setParam({ patient: null }),
-      clearOpening: () => setParam({ opening: null }),
-      clearSelection: () => setParam({ patient: null, opening: null }),
-      slotsTab,
-      setSlotsTab: (t) => setParam({ slots: t === 'now' ? null : t }),
-      decisionsTab,
-      setDecisionsTab: (t) => setParam({ decisions: t === 'tracking' ? null : t }),
-      assigned,
-      setAssigned: (a) => setParam({ assigned: a === 'everyone' ? null : a }),
-      nameOf: (id) => {
-        const p = board.patientById[id]?.patient;
-        return p ? boardName(p, settings.boardNames, settings.showPii) : id;
+      view,
+      setView: (v) => {
+        setCameFrom(null);
+        setParam({ view: v === 'patient' ? null : v, trial: v === 'trial' ? lastTrial.current : null, opening: null });
       },
-      mrnOf: (id) => {
-        const p = board.patientById[id]?.patient;
-        return p ? boardMrn(p, settings.boardNames, settings.showPii) : '';
+      patientId,
+      trialId,
+      openingId,
+      cameFromPatient: view === 'trial' ? cameFrom : null,
+      selectPatient: (id) => {
+        setCameFrom(null);
+        setParam({ view: null, patient: id, trial: null, opening: null });
       },
-      wide,
-      view: settings.boardView ?? 'cards',
+      openTrial: (t, o = null) => {
+        if (view === 'patient') setCameFrom(patientId);
+        else if (view === 'matrix') setCameFrom(null);
+        setParam({ view: 'trial', trial: t, opening: o });
+      },
+      selectTrial: (t) => setParam({ trial: t, opening: null }),
+      backToPatient: () => {
+        setCameFrom(null);
+        setParam({ view: null, trial: null, opening: null });
+      },
+      order,
+      fullOrder,
+      step: (dir) => {
+        const i = patientId ? order.indexOf(patientId) : -1;
+        const next = i < 0 ? order[0] : order[i + dir];
+        if (next) setParam({ patient: next });
+      },
+      trialOrder,
+      stepTrial: (dir) => {
+        const i = trialId ? trialOrder.indexOf(trialId) : -1;
+        const next = i < 0 ? trialOrder[0] : trialOrder[i + dir];
+        if (next) setParam({ trial: next, opening: null });
+      },
+      filter,
+      // a filter chip filters the agenda list only: it never changes the view
+      setFilter: (f) => setParam({ filter: f === 'all' ? null : f, patient: firstOf({ filter: f }) }),
+      stepsFor,
+      setStepsFor: (s) => setParam({ steps: s === 'everyone' ? null : s, patient: firstOf({ stepsFor: s }) }),
+      query,
+      setQuery: (q) => {
+        setQueryState(q);
+        const first = firstOf({ query: q });
+        if (first !== patientId) setParam({ patient: first });
+      },
+      trialQuery,
+      setTrialQuery,
+      nameOf,
+      shortOf,
+      mrnOf,
+      focusDetail: () => window.setTimeout(() => document.getElementById(DETAIL_HEADING_ID)?.focus(), 80),
+      locked,
+      lockReason,
     }),
-    [selPid, selOid, slotsTab, decisionsTab, assigned, board, settings.boardNames, settings.showPii, settings.boardView, wide, setParam],
+    [view, patientId, trialId, openingId, cameFrom, order, fullOrder, trialOrder, filter, stepsFor, query, trialQuery, nameOf, shortOf, mrnOf, setParam, firstOf, locked, lockReason],
   );
 
+  // J / K and the Left / Right arrows walk patients in By patient and trials in By trial, when
+  // focus is not in a field, a menu or a dialog.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && (params.get('patient') || params.get('opening'))) setParam({ patient: null, opening: null });
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || ui.view === 'matrix') return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (t?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (document.querySelector('.MuiDialog-root, .MuiPopover-root, .MuiMenu-root')) return;
+      if (e.key === 'Escape' && ui.cameFromPatient) {
+        ui.backToPatient();
+        return;
+      }
+      const dir = e.key === 'j' || e.key === 'ArrowRight' ? 1 : e.key === 'k' || e.key === 'ArrowLeft' ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      if (ui.view === 'trial') ui.stepTrial(dir);
+      else ui.step(dir);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [params, setParam]);
+  }, [ui]);
+
+  // ⋯ › Large text (SR21): the page at about 1.2x. CSS zoom scales lengths set on the page
+  // itself too, so its height is divided back to fill the window exactly.
+  const zoom = settings.largeText ? LARGE : 1;
 
   return (
     <BoardUiContext.Provider value={ui}>
       <BoardActionsProvider>
-        <Dragging>
-          <Box sx={{ px: { xs: 2, md: 3 }, py: { xs: 2, md: 2.5 }, display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <BoardHeader />
-            <Tiles />
-            <SelectionBar />
-            {ui.view === 'matrix' ? (
+        <Box
+          sx={{
+            zoom: zoom === 1 ? undefined : zoom,
+            px: { xs: 2, md: 2.5 },
+            pt: { xs: 2, md: 1.5 },
+            pb: { xs: 2, md: 1.5 },
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1.25,
+            height: { md: `calc((100dvh - var(--appbar-h, 60px)) / ${zoom})` },
+            minHeight: { md: Math.round(520 / zoom) },
+          }}
+        >
+          <BoardHeader />
+          <ViewStrip />
+          {view === 'matrix' ? (
+            <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
               <MatrixView />
-            ) : (
-              <Box
-                sx={{
-                  display: 'grid',
-                  gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(3, minmax(0, 1fr))' },
-                  gap: 2,
-                  alignItems: 'start',
-                }}
-              >
-                <PatientsColumn />
-                <SlotsColumn />
-                <DecisionsColumn />
+            </Box>
+          ) : (
+            <Box
+              sx={{
+                flex: 1,
+                minHeight: 0,
+                display: 'grid',
+                // a fixed left column: filtering or searching never changes its width
+                gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '300px minmax(0, 1fr)' },
+                gridTemplateRows: { xs: 'auto auto', md: 'minmax(0, 1fr)' },
+                gap: 1.5,
+              }}
+            >
+              <Box sx={{ minWidth: 0, minHeight: 0, maxHeight: { xs: '55vh', md: 'none' }, display: 'flex' }}>
+                {view === 'trial' ? <TrialRail groups={rail.groups} /> : <AgendaList groups={groups} />}
               </Box>
-            )}
-          </Box>
-        </Dragging>
+              <DetailPane />
+            </Box>
+          )}
+          <MeetingLogBar />
+        </Box>
       </BoardActionsProvider>
     </BoardUiContext.Provider>
   );
 }
 
-// ── Drag a patient onto a slot (SR5) ────────────────────────────────────
+// ── The detail pane: one patient, or one trial ──────────────────────────
 
-function Dragging({ children }: { children: ReactNode }) {
+function DetailPane() {
   const ui = useBoardUi();
-  const act = useBoardActions();
+  const ref = useRef<HTMLDivElement>(null);
+  // a new patient (or trial) starts at the top
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = 0;
+  }, [ui.patientId, ui.trialId, ui.view]);
+  const trial = ui.view === 'trial';
   return (
-    <DragProvider
-      onStart={(pid) => {
-        // the slot column narrows to this patient's slots while dragging (SR6)
-        ui.focusPatient(pid);
-        ui.setSlotsTab('now');
-      }}
-      onDrop={act.tryPlace}
-      renderGhost={(pid, oid) => <DragGhost patientId={pid} overId={oid} />}
+    <Paper
+      ref={ref}
+      variant="outlined"
+      component="section"
+      aria-label={trial ? 'Trial detail' : 'Patient detail'}
+      data-scroll-col=""
+      sx={{ minWidth: 0, minHeight: 0, overflowY: 'auto', borderRadius: 2, p: { xs: 2, md: 2.5 } }}
     >
-      {children}
-    </DragProvider>
-  );
-}
-
-/** Follows the pointer and says what letting go will do. */
-function DragGhost({ patientId, overId }: { patientId: string; overId: string | null }) {
-  const { board } = useStore();
-  const ui = useBoardUi();
-  const tones = useTones();
-  const check = overId ? placeCheck(board, patientId, overId) : null;
-  const where = overId ? board.openingById[overId]?.short : '';
-  const line = !check
-    ? { text: 'Drop on a slot · Esc to cancel', color: 'text.secondary' }
-    : check.ok
-      ? { text: check.kind === 'accept' ? `Accept for ${where}` : `Place by hand in ${where}`, color: tones.green.fg }
-      : { text: check.reason, color: tones.red.fg };
-  return (
-    <Paper elevation={8} sx={{ px: 1.5, py: 1, borderRadius: 1.5, maxWidth: 320, border: 1, borderColor: check ? (check.ok ? tones.green.solid : tones.red.solid) : 'divider' }}>
-      <Box sx={{ fontWeight: 700, fontSize: 13.5 }}>{ui.nameOf(patientId)}</Box>
-      <Box sx={{ fontSize: 12.5, fontWeight: 600, color: line.color }}>{line.text}</Box>
+      {/* SR21: capped so the actions sit near their sentence on a wide screen */}
+      <Box sx={{ maxWidth: 1000 }}>
+        {trial ? (
+          ui.trialId ? (
+            <TrialView trialId={ui.trialId} openingId={ui.openingId} />
+          ) : (
+            <Empty title="No trial here" text="No trial matches the search. Clear it in the rail." />
+          )
+        ) : ui.patientId ? (
+          <PatientDetail patientId={ui.patientId} />
+        ) : (
+          <Empty title="Nobody here" text="No patient on the agenda matches this filter. Pick another one in the agenda." />
+        )}
+      </Box>
     </Paper>
   );
 }
 
-// ── Header (SR1, A6, A9, A10) ───────────────────────────────────────────
+function Empty({ title, text }: { title: string; text: string }) {
+  return (
+    <Box sx={{ py: 6, textAlign: 'center' }}>
+      <Typography component="h2" id={DETAIL_HEADING_ID} tabIndex={-1} sx={{ fontSize: 18, fontWeight: 700, outline: 'none' }}>
+        {title}
+      </Typography>
+      <Typography color="text.secondary">{text}</Typography>
+    </Box>
+  );
+}
 
-const VIEWS: { value: BoardView; label: string; hint: string; icon: ReactNode }[] = [
-  { value: 'cards', label: 'Cards', hint: 'Cards: everything on each card', icon: <ViewAgendaOutlinedIcon fontSize="small" /> },
-  { value: 'compact', label: 'Compact', hint: 'Compact: two lines per card, more on screen', icon: <ViewHeadlineIcon fontSize="small" /> },
-  { value: 'list', label: 'List', hint: 'List: one row per patient and slot', icon: <ViewListIcon fontSize="small" /> },
-  { value: 'matrix', label: 'Matrix', hint: 'Matrix: every patient against every open slot', icon: <GridOnIcon fontSize="small" /> },
+// ── Header: title, then the status pill, the one main button and ⋯ (SR24) ──
+
+const NAMES: { value: BoardNames; label: string; hint: string }[] = [
+  { value: 'full', label: 'Full names', hint: '"Nair, Priya" and the MRN' },
+  { value: 'meeting', label: 'Meeting form', hint: '"Priya N." and the last 4 of the MRN' },
+  { value: 'masked', label: 'Follow the Profile switch', hint: 'Masked like the Patients list' },
 ];
 
 function BoardHeader() {
-  const { state, board, actions, me } = useStore();
-  const ctx = useBoardUi();
+  const { state, actions } = useStore();
+  const ui = useBoardUi();
   const toast = useToast();
-  const teal = useTone('teal');
-  const [assignMenu, setAssignMenu] = useState<HTMLElement | null>(null);
+  const green = useTone('green');
+  const [moreMenu, setMoreMenu] = useState<HTMLElement | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [finishOpen, setFinishOpen] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
+  const m = state.meeting;
+  const open = m.status === 'open';
   const snapAt = state.snapshot.at;
-  const since = board.sinceSnapshot;
-  const parts = [
-    since.accepted && `${since.accepted} accepted`,
-    since.placed && `${since.placed} placed by hand`,
-    since.dismissed && `${since.dismissed} dismissed`,
-    since.newProposals && `${since.newProposals} new proposal${since.newProposals === 1 ? '' : 's'}`,
-    since.droppedProposals && `${since.droppedProposals} proposal${since.droppedProposals === 1 ? '' : 's'} dropped`,
-  ].filter(Boolean);
-
-  const assignedLabel = ctx.assigned === 'everyone' ? 'Everyone' : ctx.assigned === me.id ? `Me (${me.short})` : member(ctx.assigned).short;
 
   const run = () => {
-    const old = state.snapshot.at;
-    const r = actions.runOptimizer();
-    toast(
-      r.added || r.removed
-        ? `Meeting snapshot saved ${fmtTime(r.at)}: ${r.added} new proposal${r.added === 1 ? '' : 's'}, ${r.removed} dropped.`
-        : `Meeting snapshot saved ${fmtTime(r.at)}. No changes since ${fmtTime(old)}.`,
-    );
+    setRunOpen(false);
+    const r = actions.runSnapshot();
+    if (r.ok) toast(`Snapshot saved ${fmtTime(r.at)}: ${r.proposals} proposal${r.proposals === 1 ? '' : 's'}. A new meeting is open.`);
+    ui.focusDetail();
   };
 
+  const finish = () => {
+    const s = actions.finishMeeting();
+    setFinishOpen(false);
+    toast(
+      `Meeting finished: ${s.committed.length} committed to offer, ${s.placed.length} placed by hand, ${s.dismissed.length} dismissed${s.removed.length ? `, ${s.removed.length} removed from review` : ''}. Run snapshot starts the next one.`,
+    );
+    ui.focusDetail();
+  };
+
+  // SR24: one quiet pill for the meeting's state, just left of the one main button
+  const pillTip = open
+    ? `The optimizer ran at ${fmtTime(snapAt)}. Its results stay fixed until you finish the meeting.`
+    : `Finished${m.finishedBy ? ` by ${member(m.finishedBy).short}` : ''}. The board is read-only until you run the next snapshot.`;
+
   return (
-    <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 2, flexWrap: 'wrap' }}>
-      <Box sx={{ flex: 1, minWidth: 260 }}>
-        <Typography sx={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '0.1em', color: teal.fg }}>THURSDAY NEW PATIENT MEETING</Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' }}>
-          <Typography variant="h4" component="h1" sx={{ fontSize: { xs: 24, md: 28 } }}>
-            Patient Slot Review
-          </Typography>
-          <DesignNote id="SR1" />
-          <DesignNote id="A10" />
-        </Box>
-        <Typography variant="body2" color="text.secondary">
-          {SITE_NAME} · {fmtWeekday(TODAY)}, 2026 · meeting snapshot {fmtTime(snapAt)} by {member(state.snapshot.by).short}
-        </Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', mt: 0.5 }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            {parts.length ? `Since the ${fmtTime(snapAt)} snapshot: ${parts.join(' · ')}` : `No decisions yet since the ${fmtTime(snapAt)} snapshot`}
-          </Typography>
-          <DesignNote id="A6" />
-        </Box>
-      </Box>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+      <Typography variant="h4" component="h1" sx={{ flex: 1, minWidth: 240, fontSize: { xs: 22, md: 24 }, lineHeight: 1.2 }}>
+        Patient Slot Review
+        <DesignNote id="SR1" />
+        <DesignNote id="A10" />
+      </Typography>
 
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-        <Button
-          variant="outlined"
-          color="inherit"
-          endIcon={<ArrowDropDownIcon />}
-          onClick={(e) => setAssignMenu(e.currentTarget)}
-          aria-haspopup="menu"
-          sx={{ whiteSpace: 'nowrap' }}
-        >
-          Assigned to: {assignedLabel}
-        </Button>
-        <Menu anchorEl={assignMenu} open={!!assignMenu} onClose={() => setAssignMenu(null)}>
-          <MenuItem
-            selected={ctx.assigned === 'everyone'}
-            onClick={() => {
-              ctx.setAssigned('everyone');
-              setAssignMenu(null);
+        <Tooltip title={pillTip} describeChild slotProps={TIP_SLOT}>
+          <Box
+            role="status"
+            tabIndex={0}
+            sx={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 0.75,
+              px: 1.25,
+              height: 32,
+              borderRadius: 999,
+              border: 1,
+              borderColor: 'divider',
+              bgcolor: 'background.paper',
+              fontSize: 13.5,
+              fontWeight: 600,
+              color: 'text.secondary',
+              whiteSpace: 'nowrap',
+              cursor: 'help',
+              '&:focus-visible': { outline: `2px solid ${green.solid}`, outlineOffset: 2 },
             }}
           >
-            <ListItemText primary="Everyone" />
-            {ctx.assigned === 'everyone' ? <CheckIcon fontSize="small" sx={{ ml: 2 }} /> : null}
-          </MenuItem>
-          {[me, ...TEAM.filter((m) => m.id !== me.id)].map((m) => (
+            {open ? (
+              <Box component="span" aria-hidden="true" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: green.solid }} />
+            ) : (
+              <LockOutlinedIcon aria-hidden="true" sx={{ fontSize: 16 }} />
+            )}
+            {open ? `Snapshot ${fmtTime(snapAt)} · Meeting open` : `Meeting finished ${fmtTime(m.finishedAt ?? snapAt)}`}
+          </Box>
+        </Tooltip>
+        <DesignNote id="SR13" />
+        <DesignNote id="SR18" />
+        {/* SR24: Finish meeting and Run snapshot share one spot; never a locked Run snapshot */}
+        {open ? (
+          <Button variant="contained" onClick={() => setFinishOpen(true)}>
+            Finish meeting…
+          </Button>
+        ) : (
+          <Button variant="contained" onClick={() => setRunOpen(true)}>
+            Run snapshot
+          </Button>
+        )}
+        <DesignNote id="SR24" />
+        <Tooltip title="More">
+          <IconButton
+            aria-label="More"
+            aria-haspopup="menu"
+            aria-expanded={moreMenu ? 'true' : undefined}
+            aria-controls={moreMenu ? 'psr-more-menu' : undefined}
+            onClick={(e) => setMoreMenu(e.currentTarget)}
+            sx={{ border: 1, borderColor: 'divider' }}
+          >
+            <MoreHorizIcon />
+          </IconButton>
+        </Tooltip>
+        <DesignNote id="A9" />
+        <DesignNote id="SR21" />
+        <Menu
+          id="psr-more-menu"
+          anchorEl={moreMenu}
+          open={!!moreMenu}
+          onClose={() => setMoreMenu(null)}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+          transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        >
+          <ListSubheader sx={{ lineHeight: '32px', fontWeight: 700 }}>Names on screen</ListSubheader>
+          {NAMES.map((n) => (
             <MenuItem
-              key={m.id}
-              selected={ctx.assigned === m.id}
+              key={n.value}
+              role="menuitemradio"
+              aria-checked={state.settings.boardNames === n.value}
+              selected={state.settings.boardNames === n.value}
               onClick={() => {
-                ctx.setAssigned(m.id);
-                ctx.setDecisionsTab('tracking');
-                setAssignMenu(null);
+                actions.setSettings({ boardNames: n.value });
+                setMoreMenu(null);
               }}
             >
-              <ListItemIcon>
-                <PersonAvatar userId={m.id} size={24} />
-              </ListItemIcon>
-              <ListItemText primary={m.id === me.id ? `Me (${m.short})` : m.short} secondary={m.roleLabel} />
-              {ctx.assigned === m.id ? <CheckIcon fontSize="small" sx={{ ml: 2 }} /> : null}
+              <ListItemText primary={n.label} secondary={n.hint} />
+              {state.settings.boardNames === n.value ? <CheckIcon fontSize="small" sx={{ ml: 2 }} /> : null}
             </MenuItem>
           ))}
+          <Divider />
+          <MenuItem onClick={() => actions.setSettings({ largeText: !state.settings.largeText })} role="menuitemcheckbox" aria-checked={!!state.settings.largeText}>
+            <ListItemText primary="Large text" secondary="This page at about 1.2x, for the projector" />
+            <Switch size="small" checked={!!state.settings.largeText} tabIndex={-1} inputProps={{ 'aria-hidden': true }} sx={{ ml: 2 }} />
+          </MenuItem>
+          <Divider />
+          <MenuItem
+            onClick={() => {
+              setMoreMenu(null);
+              setExportOpen(true);
+            }}
+          >
+            <ListItemIcon>
+              <ContentCopyIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText primary="Export summary…" secondary="Plain text for the minutes" />
+          </MenuItem>
         </Menu>
-
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-          <Typography component="span" variant="body2" color="text.secondary" id="view-label">
-            View
-          </Typography>
-          <ToggleButtonGroup
-            exclusive
-            size="small"
-            value={ctx.view}
-            onChange={(_, v: BoardView | null) => v && actions.setSettings({ boardView: v })}
-            aria-labelledby="view-label"
-            sx={{ '& .MuiToggleButton-root': { py: 0.5, px: 1, textTransform: 'none', fontSize: 13, gap: 0.5 } }}
-          >
-            {VIEWS.map((v) => (
-              <ToggleButton key={v.value} value={v.value} aria-label={v.label}>
-                <Tooltip title={v.hint}>
-                  <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
-                    {v.icon}
-                    <Box component="span" sx={{ display: { xs: 'none', lg: 'inline' } }}>
-                      {v.label}
-                    </Box>
-                  </Box>
-                </Tooltip>
-              </ToggleButton>
-            ))}
-          </ToggleButtonGroup>
-          <DesignNote id="SR7" />
-        </Box>
-
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-          <Typography component="span" variant="body2" color="text.secondary" id="names-label">
-            Names
-          </Typography>
-          <Tooltip
-            title={
-              <Box sx={{ fontSize: 12.5, lineHeight: 1.5 }}>
-                <b>Full</b>: "Nair, Priya" and the MRN, as the board shows today.
-                <br />
-                <b>Meeting</b>: "Priya N." and the last 4 of the MRN, for a projected screen.
-                <br />
-                <b>Masked</b>: follows the Profile switch, like the Patients list.
-              </Box>
-            }
-          >
-            <InfoOutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} aria-label="What the Names options do" />
-          </Tooltip>
-          <ToggleButtonGroup
-            exclusive
-            size="small"
-            value={state.settings.boardNames}
-            onChange={(_, v: BoardNames | null) => v && actions.setSettings({ boardNames: v })}
-            aria-labelledby="names-label"
-            sx={{ '& .MuiToggleButton-root': { py: 0.5, px: 1.25, textTransform: 'none', fontSize: 13 } }}
-          >
-            <ToggleButton value="full">Full</ToggleButton>
-            <ToggleButton value="meeting">Meeting</ToggleButton>
-            <ToggleButton value="masked">Masked</ToggleButton>
-          </ToggleButtonGroup>
-          <DesignNote id="A9" />
-        </Box>
-
-        <Button variant="outlined" color="inherit" onClick={() => setExportOpen(true)}>
-          Export summary
-        </Button>
-        <Tooltip title="Saves a new meeting snapshot. In this demo the board already re-plans as you decide.">
-          <Button variant="contained" onClick={run}>
-            Run optimizer
-          </Button>
-        </Tooltip>
       </Box>
       <ExportSummaryDialog open={exportOpen} onClose={() => setExportOpen(false)} />
+      {finishOpen ? <FinishMeetingDialog onClose={() => setFinishOpen(false)} onConfirm={finish} /> : null}
+      {runOpen ? <RunSnapshotDialog onClose={() => setRunOpen(false)} onConfirm={run} /> : null}
     </Box>
   );
 }
 
-// ── Tiles ───────────────────────────────────────────────────────────────
+// ── The view switch (SR20). After Finish meeting the pill says so (SR24) ──
 
-function Tile({
-  label,
-  value,
-  sub,
-  tone,
-  active,
-  onClick,
-}: {
-  label: string;
-  value: number;
-  sub?: ReactNode;
-  tone?: ToneName;
-  active?: boolean;
-  onClick: () => void;
-}) {
-  const t = useTone(tone ?? 'grey');
-  const teal = useTone('teal');
-  return (
-    <ButtonBase
-      onClick={onClick}
-      aria-pressed={active}
-      sx={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'flex-start',
-        textAlign: 'left',
-        p: 1.5,
-        borderRadius: 2,
-        border: '1px solid',
-        borderColor: active ? teal.solid : 'divider',
-        boxShadow: active ? `0 0 0 1px ${teal.solid}` : 'none',
-        bgcolor: 'background.paper',
-        minWidth: 0,
-        '&:hover': { borderColor: active ? teal.solid : 'text.secondary' },
-        '&.Mui-focusVisible': { outline: `2px solid ${teal.solid}`, outlineOffset: 2 },
-      }}
-    >
-      <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 500 }}>
-        {label}
-      </Typography>
-      <Typography sx={{ fontSize: 28, fontWeight: 700, lineHeight: 1.2, color: tone ? t.fg : 'text.primary' }}>{value}</Typography>
-      {sub ? (
-        <Typography variant="caption" color="text.secondary">
-          {sub}
-        </Typography>
-      ) : null}
-    </ButtonBase>
-  );
-}
-
-function Tiles() {
+function ViewStrip() {
   const { board } = useStore();
   const ui = useBoardUi();
-  const t = board.tiles;
+  const tones = useTones();
+  const t = tones.teal;
+  const open = board.counts.openNow;
   return (
-    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' }, gap: 1.5 }}>
-      <Tile
-        label="Patients in review"
-        value={t.inReview}
-        sub="queued, or added to the meeting"
-        onClick={() => {
-          ui.clearSelection();
-          ui.setAssigned('everyone');
-          ui.setSlotsTab('now');
-          ui.setDecisionsTab('tracking');
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+      <ToggleButtonGroup
+        exclusive
+        size="small"
+        value={ui.view}
+        onChange={(_, v: BoardView | null) => v && ui.setView(v)}
+        aria-label="View"
+        sx={{
+          '& .MuiToggleButton-root': { textTransform: 'none', fontSize: 14.5, fontWeight: 500, px: 1.75, py: 0.5, gap: 0.75, color: 'text.primary' },
+          '& .MuiToggleButton-root.Mui-selected': { bgcolor: t.bg, color: t.fg, fontWeight: 700, '&:hover': { bgcolor: t.bg } },
         }}
-      />
-      <Tile label="Slots open now" value={t.openNow} sub="every open slot, proposed or not" active={ui.slotsTab === 'now'} onClick={() => ui.setSlotsTab('now')} />
-      <Tile
-        label="Slots opening soon"
-        value={t.openingSoon}
-        sub={`next 4 weeks${t.openingSoonNoDate ? ` · + ${t.openingSoonNoDate} on hold, no date` : ''}`}
-        tone="amber"
-        active={ui.slotsTab === 'soon'}
-        onClick={() => ui.setSlotsTab('soon')}
-      />
-      <Tile label="Patients blocked" value={t.blocked} sub="each with the reason" tone="red" active={ui.decisionsTab === 'blocked'} onClick={() => ui.setDecisionsTab('blocked')} />
-    </Box>
-  );
-}
-
-// ── Selection bar (SR2) ─────────────────────────────────────────────────
-
-function SelectionBar() {
-  const { board } = useStore();
-  const ui = useBoardUi();
-  const teal = useTone('teal');
-  const { patientId, openingId } = ui.selection;
-  const parts: ReactNode[] = [];
-  if (patientId) {
-    const v = board.patientById[patientId];
-    parts.push(
-      <SelectionPart key="p" label={ui.nameOf(patientId)} onClear={ui.clearPatient} clearLabel={`Unselect ${ui.nameOf(patientId)}`}>
-        {v.possibleNow.length} possible slot{v.possibleNow.length === 1 ? '' : 's'} now · {v.possibleSoon.length} soon ·{' '}
-        <Link component={RouterLink} to={`/patients/${patientId}?tab=options`}>
-          Open chart
-        </Link>
-      </SelectionPart>,
-    );
-  }
-  if (openingId) {
-    const ov = board.openingById[openingId];
-    const queued = ov.candidates.filter((c) => c.status !== 'not_eligible').length;
-    parts.push(
-      <SelectionPart key="o" label={patientId ? ov.short : ov.full} onClear={ui.clearOpening} clearLabel={`Unselect ${ov.short}`}>
-        {ov.openNow} open · {queued} queued for Optimized Match · {ov.fitNotQueued.length} fit, not queued
-      </SelectionPart>,
-    );
-  }
-  return (
-    <Box
-      role="status"
-      aria-live="polite"
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 1,
-        flexWrap: 'wrap',
-        px: 1.5,
-        py: 0.75,
-        minHeight: 40,
-        borderRadius: 1.5,
-        border: '1px solid',
-        borderColor: ui.hasSelection ? teal.border : 'divider',
-        bgcolor: ui.hasSelection ? teal.bg : 'transparent',
-      }}
-    >
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        {parts.length ? (
-          parts
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            Select a patient to see their possible slots and decision, then one of their slots to open it without losing the patient. Or start from a slot to see who
-            it is proposed to and who is next in line.
-          </Typography>
-        )}
-        {patientId && !openingId ? (
-          <Typography variant="body2" color="text.secondary">
-            Pick one of their slots to open it here.
-          </Typography>
-        ) : null}
-      </Box>
-      <DesignNote id="SR2" />
-      <DesignNote id="SR8" />
-      {ui.hasSelection ? (
-        <Button size="small" onClick={ui.clearSelection}>
-          Clear (Esc)
-        </Button>
-      ) : null}
-    </Box>
-  );
-}
-
-/** One selected thing in the selection bar, with its own way to unselect it. */
-function SelectionPart({ label, onClear, clearLabel, children }: { label: string; onClear: () => void; clearLabel: string; children: ReactNode }) {
-  const teal = useTone('teal');
-  return (
-    <Box
-      sx={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 0.5,
-        minWidth: 0,
-        pl: 1,
-        pr: 0.25,
-        py: 0.25,
-        borderRadius: 1,
-        border: '1px solid',
-        borderColor: teal.border,
-        bgcolor: 'background.paper',
-      }}
-    >
-      <Typography variant="body2" component="span" sx={{ minWidth: 0 }}>
-        <b>{label}</b> · {children}
-      </Typography>
-      <IconButton size="small" aria-label={clearLabel} onClick={onClear} sx={{ p: 0.25 }}>
-        <CloseIcon sx={{ fontSize: 16 }} />
-      </IconButton>
+      >
+        <ToggleButton value="patient">By patient</ToggleButton>
+        <ToggleButton value="trial" aria-label={`By trial, ${open} open slot${open === 1 ? '' : 's'}`}>
+          By trial
+          <Box component="span" sx={{ fontSize: 12.5, fontWeight: 700, px: 0.75, borderRadius: 999, bgcolor: open ? t.solid : 'action.selected', color: open ? '#fff' : 'text.secondary', lineHeight: '20px' }}>
+            {open} open
+          </Box>
+        </ToggleButton>
+        <ToggleButton value="matrix">Matrix</ToggleButton>
+      </ToggleButtonGroup>
+      <DesignNote id="SR20" />
     </Box>
   );
 }

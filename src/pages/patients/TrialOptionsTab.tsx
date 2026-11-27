@@ -127,7 +127,7 @@ export function TrialOptionsTab({ view }: { view: PatientView }) {
     });
   };
 
-  const pre = view.fixedPairing?.status === 'pre_screening' ? view.fixedPairing : undefined;
+  const pre = view.fixedPairing?.status === 'pre_screening' || view.fixedPairing?.status === 'screening' ? view.fixedPairing : undefined;
   const preStep = view.openStep?.step;
 
   return (
@@ -159,7 +159,7 @@ export function TrialOptionsTab({ view }: { view: PatientView }) {
       {pre ? (
         <Box sx={{ p: 1.5, borderRadius: 1.5, bgcolor: tones.purple.bg, border: `1px solid ${tones.purple.border}`, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
           <Box sx={{ flex: 1, minWidth: 220 }}>
-            <Typography sx={{ fontWeight: 600, color: tones.purple.fg }}>Pre-screening for {labelFor(trials, pre.openingId, true)}</Typography>
+            <Typography sx={{ fontWeight: 600, color: tones.purple.fg }}>{pre.status === 'screening' ? 'Screening' : 'Pre-screening'} for {labelFor(trials, pre.openingId, true)}</Typography>
             {preStep ? (
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.5, flexWrap: 'wrap' }}>
                 <Typography variant="body2" color="text.secondary">

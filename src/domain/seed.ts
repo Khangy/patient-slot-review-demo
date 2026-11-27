@@ -132,6 +132,7 @@ interface PatientInput {
   biomarkers?: Biomarker[];
   prior?: PriorTherapy[];
   labs?: Lab[];
+  mainPhysicianId: UserId | null;
   followers: UserId[];
   queue?: QueueEntry[];
   watches?: Watch[];
@@ -167,6 +168,7 @@ function patient(i: PatientInput): Patient {
     biomarkers: i.biomarkers ?? [],
     priorTherapies: i.prior ?? [],
     labs: i.labs ?? labs(i.id, i.sex, '2026-11-03'),
+    mainPhysicianId: i.mainPhysicianId,
     followers: i.followers,
     queue: i.queue ?? [],
     watches: i.watches ?? [],
@@ -202,6 +204,11 @@ const lungMarkers = (date: string, kras: string, pdl1: number, opts: { alk?: str
 // only he fits Trial C. He is also queued for Trials A and B, which Nair and Hughes each need:
 // - The plan seats all three: Bell in C, Nair in A, Hughes in B.
 // - Placing Bell in A instead leaves Nair without a slot; placing him in B leaves Hughes.
+//
+// Two more for the meeting agenda (Nov 24 round), neither changes that plan:
+// - Chen is queued for Trials A and B but entered the pool last, so the plan has no slot for her:
+//   blocked, first in line for both if an offer falls through.
+// - Ortiz is a new referral with no main physician and nothing queued; he fits A and B.
 
 const PATIENTS: Patient[] = [
   patient({
@@ -210,6 +217,7 @@ const PATIENTS: Patient[] = [
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.31', onset: '2025-06-10', stagings: [stg('s1', '2025-06-24', 'cT3', 'cN1', 'cM1a', 'IVA')] }],
     biomarkers: lungMarkers('2025-07-01', 'Not detected', 30),
     prior: [chemoIO('2025-07-08', '2026-09-15')],
+    mainPhysicianId: 'u-patel',
     followers: ['u-patel'],
     queue: [q('a-1', '2026-10-01')],
   }),
@@ -219,6 +227,7 @@ const PATIENTS: Patient[] = [
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.12', onset: '2025-09-22', stagings: [stg('s1', '2025-10-06', 'cT2b', 'cN2', 'cM1c', 'IVB')] }],
     biomarkers: lungMarkers('2025-10-14', 'G12C detected', 60, { krasActionable: true }),
     prior: [chemoIO('2025-10-20', '2026-09-24', 'Carboplatin + paclitaxel + pembrolizumab')],
+    mainPhysicianId: 'u-patel',
     followers: ['u-patel'],
     queue: [q('a-1', '2026-10-14'), q('b-1', '2026-10-14'), q('c-1', '2026-10-14')],
   }),
@@ -228,8 +237,28 @@ const PATIENTS: Patient[] = [
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.11', onset: '2025-10-01', stagings: [stg('s1', '2025-10-15', 'cT2a', 'cN1', 'cM1a', 'IVA')] }],
     biomarkers: lungMarkers('2025-10-22', 'Not detected', 5),
     prior: [chemoIO('2025-10-29', '2026-10-10')],
+    mainPhysicianId: 'u-brennan',
     followers: ['u-brennan'],
     queue: [q('b-1', '2026-10-21', 'u-brennan')],
+  }),
+  patient({
+    id: 'p-chen', mrn: 'LP-0044', last: 'Chen', first: 'Lillian', sex: 'F', dob: '1961-04-07', referredOn: '2026-10-30', statusSince: '2026-11-02',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'G12D', egfr: 'wild-type', alk: 'negative', pdl1: 20, afterPlatinumIO: true },
+    dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.32', onset: '2025-08-18', stagings: [stg('s1', '2025-09-02', 'cT3', 'cN2', 'cM1b', 'IVA')] }],
+    biomarkers: lungMarkers('2025-09-10', 'G12D detected', 20),
+    prior: [chemoIO('2025-09-16', '2026-10-21')],
+    mainPhysicianId: 'u-brennan',
+    followers: ['u-brennan'],
+    queue: [q('a-1', '2026-11-02', 'u-brennan'), q('b-1', '2026-11-02', 'u-brennan')],
+  }),
+  patient({
+    id: 'p-ortiz', mrn: 'LP-0045', last: 'Ortiz', first: 'Daniel', sex: 'M', dob: '1972-08-30', referredOn: '2026-11-09', statusSince: '2026-11-10',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 70, afterPlatinumIO: true },
+    dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.12', onset: '2025-11-03', stagings: [stg('s1', '2025-11-17', 'cT2b', 'cN1', 'cM1a', 'IVA')] }],
+    biomarkers: lungMarkers('2025-11-20', 'Not detected', 70),
+    prior: [chemoIO('2025-12-01', '2026-10-27')],
+    mainPhysicianId: null,
+    followers: [],
   }),
 ];
 
@@ -261,6 +290,7 @@ function seedActivity(patients: Patient[], trials: Trial[]): ActivityEntry[] {
   const out: ActivityEntry[] = [];
   for (const p of patients) {
     out.push(act(p.id, `${p.referredOn}T09:00`, 'REFERRED', 'New referral added to the site', p.followers[0]));
+    if (p.mainPhysicianId) out.push(act(p.id, `${p.referredOn}T09:05`, 'MAIN PHYSICIAN', `Set to ${TEAM.find((m) => m.id === p.mainPhysicianId)?.short}`, p.mainPhysicianId));
     if (p.status !== 'undeclared') {
       const label = p.status === 'seeking' ? 'Seeking' : p.status === 'watchlist' ? 'Watchlist' : 'Not seeking';
       const reason = p.notSeekingReason === 'comfort_care' ? ' · Hospice or comfort care' : '';
@@ -276,10 +306,11 @@ function seedActivity(patients: Patient[], trials: Trial[]): ActivityEntry[] {
   return out.sort((a, b) => (a.at < b.at ? 1 : -1));
 }
 
-export const STATE_VERSION = 8;
+// v10 (Nov 24 second round): the meeting records its frozen agenda and pending removals.
+export const STATE_VERSION = 10;
 
-/** A fresh demo state. The meeting snapshot is filled in by the store (it needs the allocator). */
-export function freshState(): Omit<DemoState, 'snapshot'> {
+/** A fresh demo state. The meeting snapshot and log are filled in by the store (they need the allocator). */
+export function freshState(): Omit<DemoState, 'snapshot' | 'meeting' | 'meetingLog'> {
   const patients: Patient[] = JSON.parse(JSON.stringify(PATIENTS));
   const trials: Trial[] = JSON.parse(JSON.stringify(TRIALS));
   return {

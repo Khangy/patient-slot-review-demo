@@ -8,6 +8,7 @@ import { AppShell } from '@/components/AppShell';
 import { PatientsPage } from '@/pages/patients/PatientsPage';
 import { PatientPage } from '@/pages/patients/PatientPage';
 import { SlotReviewPage } from '@/pages/slot-review/SlotReviewPage';
+import { V1Root } from '@v1/V1Root';
 
 // Hosted as a claude.ai artifact the page cannot route on `#/path`, so that build keeps the
 // route in memory. Every other build uses the hash so the back button and deep links work.
@@ -35,6 +36,7 @@ export function App() {
                 <Route path="/patients" element={<PatientsPage />} />
                 <Route path="/patients/:patientId" element={<PatientPage />} />
                 <Route path="/slot-review" element={<SlotReviewPage />} />
+                <Route path="/v1/*" element={<V1Root />} />
                 <Route path="*" element={<Navigate to="/slot-review" replace />} />
               </Routes>
             </AppShell>

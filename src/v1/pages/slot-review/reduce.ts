@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Board, PatientView } from '@/domain/board';
+import type { Board, PatientView } from '@v1/domain/board';
 
 // Selecting a patient or a slot narrows the other lists to what applies to it, instead of
 // greying the rest out (SR6). "Show all" brings the rest back, dimmed as before, until the

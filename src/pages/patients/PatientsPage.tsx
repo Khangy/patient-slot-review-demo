@@ -54,6 +54,13 @@ const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
 
 const GROUPS: NextGroup[] = ['needs_you', 'coming_up', 'nothing_due'];
 
+/** All Patients, in three parts relative to the viewer (SR12). */
+const ALL_PARTS: { title: string; hint: string }[] = [
+  { title: 'Your patients', hint: 'You are the main physician' },
+  { title: 'Following', hint: 'You get their alerts' },
+  { title: 'Everyone else', hint: '' },
+];
+
 export function PatientsPage() {
   const { state, board, me } = useStore();
   const navigate = useNavigate();
@@ -94,6 +101,10 @@ export function PatientsPage() {
 
   const followed = board.patients.filter((v) => v.patient.followers.includes(me.id));
 
+  // Nov 24: patients whose main physician is me first, then the ones I follow, then the rest.
+  // Nov 25 (SR12): each part has a header, relative to who is viewing.
+  const rank = (v: PatientView) => (v.patient.mainPhysicianId === me.id ? 0 : v.patient.followers.includes(me.id) ? 1 : 2);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return board.patients
@@ -103,8 +114,8 @@ export function PatientsPage() {
         if (!q) return true;
         return `${p.first} ${p.last}`.toLowerCase().includes(q) || `${p.last}, ${p.first}`.toLowerCase().includes(q) || p.mrn.toLowerCase().includes(q);
       })
-      .sort((a, b) => a.patient.last.localeCompare(b.patient.last) || a.patient.first.localeCompare(b.patient.first));
-  }, [board.patients, query, status]);
+      .sort((a, b) => rank(a) - rank(b) || a.patient.last.localeCompare(b.patient.last) || a.patient.first.localeCompare(b.patient.first));
+  }, [board.patients, query, status, me.id]);
 
   const mine = filtered.filter((v) => v.patient.followers.includes(me.id));
 
@@ -190,9 +201,25 @@ export function PatientsPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {filtered.map((v) => {
+              {filtered.map((v, i) => {
                 const s = statusSummary(v, board, state.trials);
-                return (
+                const part = rank(v);
+                const header =
+                  i === 0 || rank(filtered[i - 1]) !== part ? (
+                    <TableRow key={`h-${part}`}>
+                      <TableCell colSpan={5} sx={{ bgcolor: 'action.hover', py: 0.75 }}>
+                        <Typography sx={{ fontWeight: 700, fontSize: 13 }}>
+                          {ALL_PARTS[part].title} · {filtered.filter((x) => rank(x) === part).length}
+                          <Box component="span" sx={{ fontWeight: 400, color: 'text.secondary', ml: 1 }}>
+                            {ALL_PARTS[part].hint}
+                          </Box>
+                          {i === 0 ? <DesignNote id="SR12" /> : null}
+                        </Typography>
+                      </TableCell>
+                    </TableRow>
+                  ) : null;
+                return [
+                  header,
                   <TableRow key={v.patient.id} hover onClick={() => open(v.patient.id)} sx={{ cursor: 'pointer' }}>
                     <TableCell>
                       <FollowStar patient={v.patient} />
@@ -210,8 +237,8 @@ export function PatientsPage() {
                         </Typography>
                       ) : null}
                     </TableCell>
-                  </TableRow>
-                );
+                  </TableRow>,
+                ];
               })}
               {filtered.length === 0 ? (
                 <TableRow>

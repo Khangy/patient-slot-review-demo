@@ -3,9 +3,12 @@ import type {
   DemoState,
   DismissReason,
   FeedbackAnswer,
+  HeldStatus,
   Lab,
+  MeetingLogEntry,
   NotSeekingReason,
   Pairing,
+  Patient,
   PatientStatus,
   PlaceReason,
   Settings,
@@ -16,9 +19,20 @@ import type {
   Watch,
 } from '@/domain/types';
 import { freshState, STATE_VERSION } from '@/domain/seed';
-import { computeBoard, dismissReasonLabel, lastUndoableStep, placeReasonLabel, type Board, type RevertOutcome } from '@/domain/board';
-import { addDays, demoNow, fmtShort, MEETING_SNAPSHOT_AT, nextBusinessDay, TODAY } from '@/domain/dates';
-import { findOpening, labelFor, member } from '@/domain/names';
+import {
+  computeBoard,
+  dismissReasonLabel,
+  freezeAgenda,
+  insertInGroup,
+  isHeld,
+  lastUndoableStep,
+  placeReasonLabel,
+  takeSnapshot,
+  type Board,
+  type RevertOutcome,
+} from '@/domain/board';
+import { addDays, demoNow, fmtShort, fmtTime, MEETING_SNAPSHOT_AT, nextBusinessDay, TODAY } from '@/domain/dates';
+import { findOpening, labelFor, lastFirst, member } from '@/domain/names';
 import { stageBase } from '@/domain/matching';
 
 // One store for the whole demo. Actions clone the state, change the clone and log to the
@@ -33,7 +47,24 @@ export const NOT_SEEKING_LABEL: Record<NotSeekingReason, string> = {
   healthy: 'Healthy',
   standard_of_care: 'On standard of care treatment',
   comfort_care: 'Hospice or comfort care',
+  removed_at_meeting: 'Removed at the meeting',
 };
+
+/** Physician-role members: the people who can be a patient's main physician (SR12). */
+export const isPhysician = (m: TeamMember) => m.role === 'PI' || m.role === 'Physician';
+/** Organization admins and owners (nobody in the demo team). */
+export const isOrgAdmin = (m: TeamMember) => !!m.orgRole;
+/** Who may set or change a patient's main physician: physician-role users, admins and org owners (SR12). */
+export const canSetMainPhysician = (m: TeamMember) => isPhysician(m) || isOrgAdmin(m);
+
+/**
+ * SR14: a patient removed at the meeting goes back to seeking only through their main physician.
+ * If the data ever has one with no main physician, admins and org owners can.
+ */
+export function canReactivateRemoved(p: Patient, me: TeamMember): boolean {
+  if (p.notSeekingReason !== 'removed_at_meeting') return true;
+  return p.mainPhysicianId ? p.mainPhysicianId === me.id : isOrgAdmin(me);
+}
 
 export const STATUS_LABEL: Record<PatientStatus, string> = {
   undeclared: 'Undeclared',
@@ -55,8 +86,30 @@ function initState(): DemoState {
   } catch {
     // keep light
   }
-  const board = computeBoard({ ...base });
-  return { ...base, snapshot: { at: MEETING_SNAPSHOT_AT, by: 'u-patel', proposals: board.proposals } };
+  // The Thursday meeting opened on the 8:14 AM snapshot: frozen until Finish meeting (SR13), with
+  // its agenda (SR16).
+  const snapshot = takeSnapshot(base, MEETING_SNAPSHOT_AT, 'u-patel');
+  return {
+    ...base,
+    snapshot,
+    meeting: { status: 'open', snapshotAt: snapshot.at, agenda: freezeAgenda(base, snapshot), removals: [] },
+    meetingLog: [snapshotEntry(snapshot.at, 'u-patel', snapshot.proposals.length)],
+  };
+}
+
+function snapshotEntry(at: string, by: UserId, proposals: number): MeetingLogEntry {
+  return {
+    id: rid('ml'),
+    at,
+    by,
+    kind: 'snapshot',
+    text: `Snapshot run: ${proposals} proposal${proposals === 1 ? '' : 's'}, frozen for the meeting`,
+  };
+}
+
+/** A decision made while the meeting is open waits for Finish meeting to be committed. */
+export function isPendingDecision(s: Pick<DemoState, 'meeting'>, pr: Pairing): boolean {
+  return s.meeting.status === 'open' && pr.decidedAt >= s.meeting.snapshotAt;
 }
 
 function loadState(): DemoState {
@@ -64,7 +117,7 @@ function loadState(): DemoState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as DemoState;
-      if (parsed?.version === STATE_VERSION) return parsed;
+      if (parsed?.version === STATE_VERSION && Array.isArray(parsed.meeting?.agenda) && Array.isArray(parsed.meeting?.removals) && parsed.snapshot?.nextInLine) return parsed;
     }
   } catch {
     // private window or blocked storage: start fresh
@@ -90,14 +143,24 @@ function log(s: DemoState, patientId: string, at: string, verb: string, text: st
   s.activity.unshift({ id: rid('a'), patientId, at, by, verb, text });
 }
 
-/** Accept (or place by hand): hold the slot and give each next step a person and a date. */
-function acceptInto(
+/** The Meeting log (SR15): decisions and snapshot events, newest first. */
+function meetingLog(s: DemoState, entry: Omit<MeetingLogEntry, 'id'>) {
+  s.meetingLog.unshift({ id: rid('ml'), ...entry });
+}
+
+const patientName = (s: DemoState, id: string) => {
+  const p = s.patients.find((x) => x.id === id);
+  return p ? lastFirst(p) : id;
+};
+
+/** Commit to offer (or place by hand): hold the slot and give each next step a person and a date. */
+function commitInto(
   s: DemoState,
   at: string,
   me: UserId,
   patientId: string,
   openingId: string,
-  plan: AcceptPlan,
+  plan: CommitPlan,
   placedByHand?: Pairing['placedByHand'],
 ) {
   s.pairings = s.pairings.filter((pr) => !(pr.patientId === patientId && pr.openingId === openingId));
@@ -105,16 +168,17 @@ function acceptInto(
   const labsWho = member(plan.labsBy).short;
   const where = labelFor(s.trials, openingId);
   const how = placedByHand
-    ? `Placed by hand at the meeting, a deviation from the optimizer's plan · ${placeReasonLabel(placedByHand.reason)}${placedByHand.note ? `: ${placedByHand.note}` : ''}.`
-    : 'Accepted at the meeting.';
+    ? `Placed by hand at the meeting, overriding the snapshot's plan · ${placeReasonLabel(placedByHand.reason)}${placedByHand.note ? `: ${placedByHand.note}` : ''}.`
+    : 'Committed to offer at the meeting.';
   const steps: Step[] = [
-    { id: rid('st'), kind: 'accepted', label: placedByHand ? 'Placed at the meeting' : 'Accepted at the meeting', assignee: me, due: TODAY, doneAt: at, doneBy: me },
+    { id: rid('st'), kind: 'accepted', label: placedByHand ? 'Placed at the meeting' : 'Committed to offer at the meeting', assignee: me, due: TODAY, doneAt: at, doneBy: me },
     { id: rid('st'), kind: 'consent_call', label: 'Consent call', assignee: plan.consentBy, due: plan.consentDue },
     { id: rid('st'), kind: 'prescreen_labs', label: 'Book pre-screen labs', assignee: plan.labsBy, dueText: 'after consent' },
     { id: rid('st'), kind: 'prescreening_opens', label: "Pre-screening opens on the patient's Enrollment tab", dueText: 'automatic', auto: true },
   ];
+  const pairingId = rid('pair');
   s.pairings.push({
-    id: rid('pair'),
+    id: pairingId,
     patientId,
     openingId,
     status: 'accepted',
@@ -129,10 +193,68 @@ function acceptInto(
     s,
     patientId,
     at,
-    placedByHand ? 'PLACED BY HAND' : 'ACCEPTED',
+    placedByHand ? 'PLACED BY HAND' : 'COMMITTED TO OFFER',
     `${where} at the Thursday meeting${placedByHand ? ` · ${placeReasonLabel(placedByHand.reason)}` : ''} · consent call: ${consentWho}, due ${fmtShort(plan.consentDue)}`,
     me,
   );
+  meetingLog(s, {
+    at,
+    by: me,
+    kind: placedByHand ? 'placed' : 'committed',
+    patientId,
+    openingId,
+    pairingId,
+    text: placedByHand
+      ? `Placed by hand: ${patientName(s, patientId)} → ${where} · ${placeReasonLabel(placedByHand.reason)}${placedByHand.note ? `: ${placedByHand.note}` : ''}`
+      : `Committed to offer: ${patientName(s, patientId)} → ${where}`,
+  });
+}
+
+/** SR12: one main physician per patient. The meeting log records it only when the room did it at an open meeting. */
+function applyMainPhysician(s: DemoState, at: string, me: UserId, patientId: string, physicianId: UserId | null, o: { meeting?: boolean; undo?: boolean } = {}) {
+  const p = s.patients.find((x) => x.id === patientId);
+  if (!p || p.mainPhysicianId === physicianId) return;
+  // a removal pending at the meeting keeps its main physician: only they can set the patient back (SR14)
+  if (!physicianId && s.meeting.status === 'open' && s.meeting.removals.some((r) => r.patientId === patientId)) return;
+  const prev = p.mainPhysicianId;
+  const from = prev ? member(prev).short : 'nobody';
+  const to = physicianId ? member(physicianId).short : 'nobody';
+  p.mainPhysicianId = physicianId;
+  log(s, p.id, at, o.undo ? 'UNDONE' : 'MAIN PHYSICIAN', o.undo ? `Main physician back to ${to} (was ${from})` : `${from} → ${to}`, me);
+  if (o.meeting && s.meeting.status === 'open') {
+    meetingLog(s, {
+      at,
+      by: me,
+      kind: o.undo ? 'undone' : 'physician',
+      patientId,
+      physicianFrom: prev,
+      physicianTo: physicianId,
+      text: o.undo
+        ? `Undone: main physician for ${patientName(s, patientId)} back to ${to}`
+        : `Main physician: ${patientName(s, patientId)} → ${to} (was ${from})`,
+    });
+  }
+}
+
+function applyStatus(s: DemoState, at: string, me: UserId, patientId: string, status: PatientStatus, reason?: NotSeekingReason) {
+  const p = s.patients.find((x) => x.id === patientId)!;
+  const name = (oid: string) => labelFor(s.trials, oid);
+  const from = STATUS_LABEL[p.status];
+  p.status = status;
+  p.statusSince = TODAY;
+  p.notSeekingReason = status === 'not_seeking' ? reason : undefined;
+  if (status === 'not_seeking') {
+    p.queue.forEach((e) => log(s, p.id, at, 'REMOVED FROM QUEUE', name(e.openingId), me));
+    p.queue = [];
+    p.watches.forEach((w) => log(s, p.id, at, 'WATCH STOPPED', `${s.trials.find((t) => t.id === w.trialId)?.short}: not seeking`, me));
+    p.watches = [];
+    p.addedToReviewBy = undefined;
+    const released = s.pairings.filter((pr) => pr.patientId === p.id && pr.status !== 'dismissed');
+    released.forEach((pr) => log(s, p.id, at, 'SLOT RELEASED', name(pr.openingId), me));
+    s.pairings = s.pairings.filter((pr) => !(pr.patientId === p.id && pr.status !== 'dismissed'));
+  }
+  const why = status === 'not_seeking' && reason ? ` · ${NOT_SEEKING_LABEL[reason]}` : '';
+  log(s, p.id, at, 'STATUS CHANGED', `${from} → ${STATUS_LABEL[status]}${why}`, me);
 }
 
 export interface QueueResult {
@@ -140,10 +262,18 @@ export interface QueueResult {
   message: string;
 }
 
-export interface AcceptPlan {
+export interface CommitPlan {
   consentBy: UserId;
   consentDue: string;
   labsBy: UserId;
+}
+
+export interface FinishSummary {
+  committed: Pairing[];
+  placed: Pairing[];
+  dismissed: Pairing[];
+  /** patients removed from the review: Not seeking, removed at the meeting */
+  removed: string[];
 }
 
 export interface Actions {
@@ -164,14 +294,24 @@ export interface Actions {
   addLab(patientId: string, lab: Omit<Lab, 'id'>): void;
   updateDemographics(patientId: string, d: { mrn: string; dob: string; phone?: string; email?: string }): void;
   addToReview(patientId: string): void;
-  removeFromReview(patientId: string): void;
+  /**
+   * SR14: a pending decision. The patient stays on the agenda ("Removing at Finish") with their
+   * slots freed for the meeting; Finish meeting marks them Not seeking, "Removed at the meeting".
+   * A patient with no main physician needs one first: pass it and it is assigned before the removal.
+   */
+  removeFromReview(patientId: string, physicianId?: UserId): void;
+  /** Undo a pending removal while the meeting is open. */
+  undoRemoval(patientId: string): void;
+  /** SR12: one main physician per patient. `meeting`: set at the meeting (logged there, with Undo); `undo`: puts the previous one back. */
+  setMainPhysician(patientId: string, physicianId: UserId | null, opts?: { meeting?: boolean; undo?: boolean }): void;
 
-  accept(patientId: string, openingId: string, plan: AcceptPlan): void;
-  /** Drag to a slot: places the patient ahead of the optimizer's order, with a reason. */
-  place(patientId: string, openingId: string, plan: AcceptPlan, reason: PlaceReason, note?: string): void;
+  /** Commit to offer: holds the slot and assigns the next steps. */
+  commit(patientId: string, openingId: string, plan: CommitPlan): void;
+  /** Place by hand: a deviation from the snapshot's plan, with a reason. */
+  place(patientId: string, openingId: string, plan: CommitPlan, reason: PlaceReason, note?: string): void;
   dismiss(patientId: string, openingId: string, reason: DismissReason, note?: string): void;
   undoPairing(pairingId: string): void;
-  /** After Accept (or a placement): release the slot, back to the optimizer or dismissed with a reason. */
+  /** After Commit to offer (or a placement): release the slot, back to the optimizer or dismissed with a reason. */
   revertPairing(pairingId: string, outcome: RevertOutcome, reason?: DismissReason, note?: string): void;
   /** Undo for a revert: puts the pairing back as it was. */
   restorePairing(pairing: Pairing): void;
@@ -180,8 +320,10 @@ export interface Actions {
   undoStep(pairingId: string, stepId: string): void;
   handOff(pairingId: string, stepId: string, to: UserId, note?: string, due?: string): void;
   addPairingNote(pairingId: string, text: string): void;
-  /** Saves a new meeting snapshot (the demo board already re-plans live). */
-  runOptimizer(): { added: number; removed: number; at: string };
+  /** SR13: runs the optimizer and freezes its plan for a new meeting. Refused while a meeting is open. */
+  runSnapshot(): { ok: boolean; at: string; proposals: number };
+  /** SR13: commits the meeting's decisions; the site may run the next snapshot (SR24: the same button). */
+  finishMeeting(): FinishSummary;
 }
 
 interface Store {
@@ -248,26 +390,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           log(s, p.id, at, on ? 'UNFOLLOWED' : 'FOLLOWED', on ? 'Stopped following' : 'Following: alerts for this patient', me);
         }),
 
-      setStatus: (patientId, status, reason) =>
-        mutate((s, at, me) => {
-          const p = patientIn(s, patientId);
-          const from = STATUS_LABEL[p.status];
-          p.status = status;
-          p.statusSince = TODAY;
-          p.notSeekingReason = status === 'not_seeking' ? reason : undefined;
-          if (status === 'not_seeking') {
-            p.queue.forEach((e) => log(s, p.id, at, 'REMOVED FROM QUEUE', name(s, e.openingId), me));
-            p.queue = [];
-            p.watches.forEach((w) => log(s, p.id, at, 'WATCH STOPPED', `${s.trials.find((t) => t.id === w.trialId)?.short}: not seeking`, me));
-            p.watches = [];
-            p.addedToReviewBy = undefined;
-            const released = s.pairings.filter((pr) => pr.patientId === p.id && pr.status !== 'dismissed');
-            released.forEach((pr) => log(s, p.id, at, 'SLOT RELEASED', name(s, pr.openingId), me));
-            s.pairings = s.pairings.filter((pr) => !(pr.patientId === p.id && pr.status !== 'dismissed'));
-          }
-          const why = status === 'not_seeking' && reason ? ` · ${NOT_SEEKING_LABEL[reason]}` : '';
-          log(s, p.id, at, 'STATUS CHANGED', `${from} → ${STATUS_LABEL[status]}${why}`, me);
-        }),
+      setStatus: (patientId, status, reason) => mutate((s, at, me) => applyStatus(s, at, me, patientId, status, reason)),
 
       queue: (patientId, openingId) => {
         const s0 = stateRef.current;
@@ -393,34 +516,64 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const p = patientIn(s, patientId);
           p.addedToReviewBy = me;
           log(s, p.id, at, 'ADDED TO REVIEW', "Thursday's Patient Slot Review", me);
+          // SR16: someone added during the meeting goes at the end of their physician's group
+          if (s.meeting.status === 'open') insertInGroup(s.meeting.agenda, { patientId, group: p.mainPhysicianId });
         }),
 
-      removeFromReview: (patientId) =>
+      removeFromReview: (patientId, physicianId) =>
         mutate((s, at, me) => {
+          if (s.meeting.status !== 'open' || s.meeting.removals.some((r) => r.patientId === patientId)) return;
           const p = patientIn(s, patientId);
-          p.addedToReviewBy = undefined;
-          log(s, p.id, at, 'REMOVED FROM REVIEW', "Thursday's Patient Slot Review", me);
+          // SR14: a removed patient needs a main physician, the one person who can set them back
+          if (!p.mainPhysicianId && physicianId) applyMainPhysician(s, at, me, patientId, physicianId, { meeting: true });
+          if (!p.mainPhysicianId) return;
+          s.meeting.removals.push({ patientId, at, by: me });
+          log(s, p.id, at, 'REMOVED FROM REVIEW', "Thursday's Patient Slot Review · applies when the meeting finishes", me);
+          meetingLog(s, {
+            at,
+            by: me,
+            kind: 'removed',
+            patientId,
+            text: `Removing at Finish: ${patientName(s, patientId)} · Not seeking, removed at the meeting, when the meeting finishes`,
+          });
         }),
 
-      accept: (patientId, openingId, plan) => mutate((s, at, me) => acceptInto(s, at, me, patientId, openingId, plan)),
+      undoRemoval: (patientId) =>
+        mutate((s, at, me) => {
+          if (s.meeting.status !== 'open' || !s.meeting.removals.some((r) => r.patientId === patientId)) return;
+          s.meeting.removals = s.meeting.removals.filter((r) => r.patientId !== patientId);
+          log(s, patientId, at, 'UNDONE', 'Remove from review undone', me);
+          meetingLog(s, { at, by: me, kind: 'undone', patientId, text: `Undone: remove from review, ${patientName(s, patientId)} stays on the review` });
+        }),
+
+      setMainPhysician: (patientId, physicianId, opts) => mutate((s, at, me) => applyMainPhysician(s, at, me, patientId, physicianId, opts)),
+
+      commit: (patientId, openingId, plan) =>
+        mutate((s, at, me) => {
+          if (s.meeting.status !== 'open') return; // SR18: read-only after Finish meeting
+          commitInto(s, at, me, patientId, openingId, plan);
+        }),
 
       place: (patientId, openingId, plan, reason, note) =>
         mutate((s, at, me) => {
+          if (s.meeting.status !== 'open') return;
           const p = patientIn(s, patientId);
           if (p.status !== 'seeking') {
             log(s, p.id, at, 'STATUS CHANGED', `${STATUS_LABEL[p.status]} → Seeking (placed in a slot)`, me);
             p.status = 'seeking';
             p.statusSince = TODAY;
           }
-          acceptInto(s, at, me, patientId, openingId, plan, { reason, note: note?.trim() || undefined });
+          commitInto(s, at, me, patientId, openingId, plan, { reason, note: note?.trim() || undefined });
         }),
 
       dismiss: (patientId, openingId, reason, note) =>
         mutate((s, at, me) => {
+          if (s.meeting.status !== 'open') return;
           s.pairings = s.pairings.filter((pr) => !(pr.patientId === patientId && pr.openingId === openingId));
           const text = `${dismissReasonLabel(reason)}${note?.trim() ? `: ${note.trim()}` : ''}`;
+          const pairingId = rid('pair');
           s.pairings.push({
-            id: rid('pair'),
+            id: pairingId,
             patientId,
             openingId,
             status: 'dismissed',
@@ -432,6 +585,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             trail: [{ at, by: me, text: `Dismissed at the meeting · ${text}` }],
           });
           log(s, patientId, at, 'DISMISSED', `${name(s, openingId)} · ${text}`, me);
+          meetingLog(s, { at, by: me, kind: 'dismissed', patientId, openingId, pairingId, text: `Dismissed: ${patientName(s, patientId)} → ${name(s, openingId)} · ${text}` });
         }),
 
       undoPairing: (pairingId) =>
@@ -439,14 +593,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const pr = pairingIn(s, pairingId);
           if (!pr) return;
           s.pairings = s.pairings.filter((x) => x.id !== pairingId);
-          log(s, pr.patientId, at, 'UNDONE', `${pr.status === 'dismissed' ? 'Dismissal' : 'Acceptance'} of ${name(s, pr.openingId)} undone`, me);
+          const what = pr.status === 'dismissed' ? 'Dismissal' : pr.placedByHand ? 'Placement by hand' : 'Commit to offer';
+          log(s, pr.patientId, at, 'UNDONE', `${what} of ${name(s, pr.openingId)} undone`, me);
+          meetingLog(s, { at, by: me, kind: 'undone', patientId: pr.patientId, openingId: pr.openingId, text: `Undone: ${what.toLowerCase()}, ${patientName(s, pr.patientId)} → ${name(s, pr.openingId)}` });
         }),
 
       revertPairing: (pairingId, outcome, reason, note) =>
         mutate((s, at, me) => {
           const pr = pairingIn(s, pairingId);
           if (!pr || pr.status === 'dismissed') return;
-          const what = pr.status === 'pre_screening' ? 'Pre-screening' : pr.placedByHand ? 'Placement by hand' : 'Acceptance';
+          const what = pr.status === 'pre_screening' ? 'Pre-screening' : pr.status === 'screening' ? 'Screening' : pr.placedByHand ? 'Placement by hand' : 'Commit to offer';
           const why = [reason && dismissReasonLabel(reason), note?.trim()].filter(Boolean).join(': ');
           s.pairings = s.pairings.filter((x) => x.id !== pairingId);
           if (outcome === 'dismiss' && reason) {
@@ -463,8 +619,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               trail: [...pr.trail, { at, by: me, text: `${what} reverted: slot released and dismissed · ${why}` }],
             });
           }
-          const where = outcome === 'dismiss' ? 'slot released and dismissed' : 'slot released, back to the optimizer';
+          const where = outcome === 'dismiss' ? 'slot released and dismissed' : 'slot released, still queued for Optimized Match';
           log(s, pr.patientId, at, 'REVERTED', `${what} of ${name(s, pr.openingId)} reverted · ${where}${why ? ` · ${why}` : ''}`, me);
+          meetingLog(s, {
+            at,
+            by: me,
+            kind: 'reverted',
+            patientId: pr.patientId,
+            openingId: pr.openingId,
+            text: `Reverted: ${what.toLowerCase()}, ${patientName(s, pr.patientId)} → ${name(s, pr.openingId)} · ${where}${why ? ` · ${why}` : ''}`,
+          });
         }),
 
       restorePairing: (pairing) =>
@@ -472,14 +636,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           s.pairings = s.pairings.filter((x) => !(x.patientId === pairing.patientId && x.openingId === pairing.openingId));
           s.pairings.push(structuredClone(pairing));
           log(s, pairing.patientId, at, 'UNDONE', `Revert of ${name(s, pairing.openingId)} undone`, me);
+          meetingLog(s, { at, by: me, kind: 'undone', patientId: pairing.patientId, openingId: pairing.openingId, text: `Undone: revert, ${patientName(s, pairing.patientId)} → ${name(s, pairing.openingId)}` });
         }),
 
       completeStep: (pairingId, stepId) =>
         mutate((s, at, me) => {
           const pr = pairingIn(s, pairingId);
           const step = pr?.steps.find((x) => x.id === stepId);
-          if (!pr || !step || step.doneAt) return;
-          const undo: NonNullable<Step['undo']> = { holdUntil: pr.holdUntil, status: pr.status === 'pre_screening' ? 'pre_screening' : 'accepted' };
+          if (!pr || !step || step.doneAt || !isHeld(pr)) return;
+          const undo: NonNullable<Step['undo']> = { holdUntil: pr.holdUntil, status: pr.status as HeldStatus };
           step.doneAt = at;
           step.doneBy = me;
           pr.trail.push({ at, by: me, text: `${step.label}: done` });
@@ -495,6 +660,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             undo.addedStepId = review.id;
             pr.trail.push({ at, text: `Pre-screening opened. Results review assigned to ${member(pi).short}.` });
             log(s, pr.patientId, at, 'PRE-SCREENING', `Pre-screening opened for ${name(s, pr.openingId)}`);
+          }
+          if (step.kind === 'review_results') {
+            pr.status = 'screening';
+            pr.trail.push({ at, text: 'Pre-screen results reviewed: screening starts.' });
+            log(s, pr.patientId, at, 'SCREENING', `Screening started for ${name(s, pr.openingId)}`);
           }
           const next = pr.steps.find((x) => !x.doneAt && !x.auto);
           if (next && !next.due) {
@@ -522,6 +692,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (u.status) pr.status = u.status;
             pr.steps = pr.steps.filter((x) => x.id !== u.addedStepId);
           }
+          if (step.kind === 'review_results' && u.status) pr.status = u.status;
           // the due date set for the next step comes off, unless someone has changed it since (a hand-off)
           const next = u.next && pr.steps.find((x) => x.id === u.next!.stepId);
           if (next && u.next && next.due === u.next.set && !next.doneAt) {
@@ -556,22 +727,64 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           log(s, pr.patientId, at, 'STEP NOTE', text.trim(), me);
         }),
 
-      runOptimizer: () => {
+      runSnapshot: () => {
         const s0 = stateRef.current;
         const at = demoNow(s0.clockStartedAt);
-        const b = computeBoard(s0);
-        const old = s0.snapshot.proposals;
-        const same = (a: { patientId: string; openingId: string }, c: { patientId: string; openingId: string }) =>
-          a.patientId === c.patientId && a.openingId === c.openingId;
-        const added = b.proposals.filter((x) => !old.some((y) => same(x, y))).length;
-        const removed = old.filter(
-          (x) => !b.proposals.some((y) => same(x, y)) && !s0.pairings.some((pr) => same(pr, x)),
-        ).length;
+        // the lock: one snapshot per meeting, for the whole site
+        if (s0.meeting.status === 'open') return { ok: false, at, proposals: s0.snapshot.proposals.length };
+        const snap = takeSnapshot(s0, at, s0.settings.viewingAs);
         mutate((s, _at, me) => {
-          s.previousSnapshotAt = s.snapshot.at;
-          s.snapshot = { at, by: me, proposals: b.proposals };
+          s.snapshot = { ...snap, by: me };
+          // SR16: the new meeting's agenda, frozen with its snapshot
+          s.meeting = { status: 'open', snapshotAt: at, agenda: freezeAgenda(s, s.snapshot), removals: [] };
+          s.meetingLog.unshift(snapshotEntry(at, me, snap.proposals.length));
         });
-        return { added, removed, at };
+        return { ok: true, at, proposals: snap.proposals.length };
+      },
+
+      finishMeeting: () => {
+        const s0 = stateRef.current;
+        const removing = new Set(s0.meeting.removals.map((r) => r.patientId));
+        // a removed patient's pairings are released at Finish, not committed
+        const decided = s0.pairings.filter((pr) => isPendingDecision(s0, pr) && !removing.has(pr.patientId));
+        const summary: FinishSummary = {
+          committed: decided.filter((pr) => pr.status !== 'dismissed' && !pr.placedByHand),
+          placed: decided.filter((pr) => pr.status !== 'dismissed' && !!pr.placedByHand),
+          dismissed: decided.filter((pr) => pr.status === 'dismissed'),
+          removed: [...removing],
+        };
+        if (s0.meeting.status !== 'open') return summary;
+        mutate((s, at, me) => {
+          // SR14: removals decided at the meeting apply now
+          for (const r of s.meeting.removals) {
+            const p = s.patients.find((x) => x.id === r.patientId);
+            if (!p) continue;
+            const queued = p.queue.length;
+            const watches = p.watches.length;
+            applyStatus(s, at, me, r.patientId, 'not_seeking', 'removed_at_meeting');
+            const released = [queued && `${queued} queued trial${queued === 1 ? '' : 's'} released`, watches && `${watches} watch${watches === 1 ? '' : 'es'} ended`].filter(Boolean);
+            log(s, r.patientId, at, 'REMOVED FROM REVIEW', `The meeting finished: Not seeking, removed at the meeting${released.length ? ` · ${released.join(', ')}` : ''}`, me);
+          }
+          for (const pr of s.pairings.filter((x) => isPendingDecision(s, x))) {
+            if (pr.status === 'dismissed') {
+              pr.trail.push({ at, by: me, text: `Meeting finished at ${fmtTime(at)}: dismissal committed.` });
+              continue;
+            }
+            const owners = [...new Set(pr.steps.filter((st) => !st.doneAt && !st.auto && st.assignee).map((st) => member(st.assignee!).short))];
+            pr.trail.push({ at, by: me, text: `Meeting finished at ${fmtTime(at)}: committed.${owners.length ? ` Step owners notified: ${owners.join(', ')}.` : ''}` });
+            log(s, pr.patientId, at, 'COMMITTED', `${name(s, pr.openingId)} · the meeting finished${owners.length ? `, step owners notified (${owners.join(', ')})` : ''}`, me);
+          }
+          const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+          const undecided = computeBoard(s).proposals.length;
+          s.meeting = { ...s.meeting, status: 'finished', finishedAt: at, finishedBy: me };
+          meetingLog(s, {
+            at,
+            by: me,
+            kind: 'finished',
+            text: `Meeting finished: ${n(summary.committed.length, 'committed to offer', 'committed to offer')}, ${n(summary.placed.length, 'placed by hand', 'placed by hand')}, ${n(summary.dismissed.length, 'dismissed', 'dismissed')}${summary.removed.length ? `, ${n(summary.removed.length, 'removed from review', 'removed from review')}` : ''}${undecided ? `, ${n(undecided, 'proposal')} left for the next meeting` : ''}. Run snapshot starts the next one.`,
+          });
+        });
+        return summary;
       },
     };
   }, [mutate]);

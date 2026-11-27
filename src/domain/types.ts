@@ -11,6 +11,8 @@ export interface TeamMember {
   role: 'PI' | 'Physician' | 'CRC' | 'RN';
   roleLabel: string; // "Physician · PI"
   color: string; // avatar background
+  /** Organization admin or owner: may set the main physician, and may set back a removed patient who has none (SR12, SR14). Nobody in the demo team has it. */
+  orgRole?: 'admin' | 'owner';
 }
 
 // ── Clinical facts the matcher reads ─────────────────────────────────────
@@ -97,7 +99,9 @@ export type NotSeekingReason =
   | 'break'
   | 'healthy'
   | 'standard_of_care'
-  | 'comfort_care'; // board 11: new reason
+  | 'comfort_care' // board 11: new reason
+  /** Remove from review at the meeting (SR14): only the main physician sets them back to seeking */
+  | 'removed_at_meeting';
 
 export interface QueueEntry {
   openingId: string;
@@ -143,8 +147,13 @@ export interface Patient {
   biomarkers: Biomarker[];
   priorTherapies: PriorTherapy[];
   labs: Lab[];
+  /**
+   * The one physician who owns this patient's care (SR12). Distinct from followers, which is
+   * who gets alerts. Set by physician-role users, admins and org owners. null = nobody yet.
+   */
+  mainPhysicianId: UserId | null;
   followers: UserId[];
-  /** Interest List (max 3). A set, as in the app: the order carries no preference. */
+  /** Queued for Optimized Match (the app's Interest List, max 3). A set, as in the app: the order carries no preference. */
   queue: QueueEntry[];
   watches: Watch[];
   /** added to Thursday's review without anything queued */
@@ -198,6 +207,9 @@ export type StepKind =
   | 'prescreening_opens'
   | 'review_results';
 
+/** A pairing that holds a slot: committed to offer, then pre-screening, then screening. */
+export type HeldStatus = 'accepted' | 'pre_screening' | 'screening';
+
 export interface Step {
   id: string;
   kind: StepKind;
@@ -211,7 +223,7 @@ export interface Step {
   /** what marking it done changed, so Undo can put it back */
   undo?: {
     holdUntil?: string;
-    status?: 'accepted' | 'pre_screening';
+    status?: HeldStatus;
     /** the step it added (labs done adds the results review) */
     addedStepId?: string;
     /** the next step's due date, before and after it was set */
@@ -227,30 +239,84 @@ export interface TrailEntry {
 
 export type DismissReason = 'patient_declined' | 'not_a_fit' | 'wrong_timing' | 'other';
 
-/** Why a patient was placed by hand, a deviation from the optimizer's plan (drag to a slot). */
+/** Why a patient was placed by hand, an override of the snapshot's plan. */
 export type PlaceReason = 'clinical_urgency' | 'patient_preference' | 'pi_decision' | 'other';
 
 export interface Pairing {
   id: string;
   patientId: string;
   openingId: string;
-  status: 'accepted' | 'pre_screening' | 'dismissed';
+  /** 'accepted' reads "Committed" on screen (Commit to offer) */
+  status: HeldStatus | 'dismissed';
   decidedAt: string;
   decidedBy: UserId;
   dismissReason?: DismissReason;
   dismissNote?: string;
-  /** accepted: the slot returns if consent is not reached by this date */
+  /** committed: the slot returns if consent is not reached by this date */
   holdUntil?: string;
-  /** set when the team placed the patient by hand instead of accepting a proposal */
+  /** set when the team placed the patient by hand instead of committing a proposal */
   placedByHand?: { reason: PlaceReason; note?: string };
   steps: Step[];
   trail: TrailEntry[];
 }
 
+/**
+ * Run snapshot: the optimizer's plan, frozen for the meeting (SR13). The board reads its
+ * proposals and its next in line; decisions at the meeting only take pairings out of it.
+ */
 export interface Snapshot {
   at: string; // ISO datetime
   by: UserId;
   proposals: { patientId: string; openingId: string }[];
+  /** per opening: who takes a slot if an offer falls through, first in line first (the app's backfill) */
+  nextInLine: Record<string, string[]>;
+}
+
+/**
+ * One patient on the agenda as the snapshot froze it (SR16). `group` is the main physician the
+ * patient was listed under: a physician assigned during the meeting shows on the row, and the
+ * patient regroups at the next snapshot.
+ */
+export interface AgendaEntry {
+  patientId: string;
+  group: UserId | null;
+}
+
+/** Remove from review, pending until Finish meeting (SR14). */
+export interface PendingRemoval {
+  patientId: string;
+  at: string;
+  by: UserId;
+}
+
+/** While a meeting is open the optimizer cannot run again for the site; Finish meeting commits and unlocks. */
+export interface Meeting {
+  status: 'open' | 'finished';
+  snapshotAt: string;
+  finishedAt?: string;
+  finishedBy?: UserId;
+  /** the agenda's membership and walking order, frozen when the meeting opened (SR16) */
+  agenda: AgendaEntry[];
+  /** removals decided at this meeting; applied (Not seeking) when it finishes */
+  removals: PendingRemoval[];
+}
+
+export type MeetingLogKind = 'snapshot' | 'committed' | 'placed' | 'dismissed' | 'undone' | 'reverted' | 'removed' | 'physician' | 'finished';
+
+/** One line of the Meeting log (SR15). */
+export interface MeetingLogEntry {
+  id: string;
+  at: string; // ISO datetime
+  by?: UserId;
+  kind: MeetingLogKind;
+  patientId?: string;
+  openingId?: string;
+  /** committed, placed or dismissed: the pairing, so the row can offer Undo */
+  pairingId?: string;
+  /** physician: the change, so the row can offer Undo */
+  physicianFrom?: UserId | null;
+  physicianTo?: UserId | null;
+  text: string;
 }
 
 export interface ActivityEntry {
@@ -266,9 +332,6 @@ export interface ActivityEntry {
 
 export type BoardNames = 'full' | 'meeting' | 'masked';
 
-/** How Patient Slot Review lays out: three columns of cards, compact cards, list rows, or a patients-by-slots matrix. */
-export type BoardView = 'cards' | 'compact' | 'list' | 'matrix';
-
 export interface Settings {
   viewingAs: UserId;
   /** Profile › Privacy "Always show patient PII" (board 02: keep as is) */
@@ -277,8 +340,8 @@ export interface Settings {
   boardNames: BoardNames;
   showDesignNotes: boolean;
   themeMode: 'light' | 'dark';
-  /** Patient Slot Review layout; missing in older saved states, read as 'cards' */
-  boardView?: BoardView;
+  /** ⋯ › Large text: Patient Slot Review at about 1.2x, for the projector (SR21, SR24) */
+  largeText?: boolean;
 }
 
 export interface FeedbackAnswer {
@@ -294,7 +357,8 @@ export interface DemoState {
   trials: Trial[];
   pairings: Pairing[];
   snapshot: Snapshot;
-  previousSnapshotAt?: string;
+  meeting: Meeting;
+  meetingLog: MeetingLogEntry[];
   activity: ActivityEntry[];
   settings: Settings;
   feedback: Record<string, FeedbackAnswer>;
