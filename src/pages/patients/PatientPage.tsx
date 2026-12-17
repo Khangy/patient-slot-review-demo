@@ -21,7 +21,7 @@ const TABS: TabId[] = ['options', 'profile', 'activity'];
 
 /** Where this patient stands in Thursday's Patient Slot Review, linked both ways (SR2). */
 function ReviewStrip({ view }: { view: PatientView }) {
-  const { state } = useStore();
+  const { state, board } = useStore();
   const navigate = useNavigate();
   const teal = useTone('teal');
   const meta = BOARD_STATUS[view.boardStatus];
@@ -33,15 +33,16 @@ function ReviewStrip({ view }: { view: PatientView }) {
   if (view.removing) {
     body = (
       <Typography variant="body2">
-        <b>Removing at Finish:</b> removed from the review at {fmtTime(view.removing.at)} by {member(view.removing.by).short}. Not seeking when the meeting finishes; Undo is
-        on the review until then.
+        <b>Leaving the review at Finish:</b> removed from the review at {fmtTime(view.removing.at)} by {member(view.removing.by).short}. Not seeking when the meeting
+        finishes; Undo is on the review until then.
       </Typography>
     );
   } else if (fx) {
     body = (
       <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', rowGap: 0.5 }}>
         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-          {fx.status === 'accepted' ? 'Committed' : fx.status === 'screening' ? 'Screening' : 'Pre-screening'}: {label(fx.openingId)}
+          {fx.status === 'accepted' ? (board.isPending(fx) ? 'Provisionally matched' : 'Confirmed') : fx.status === 'screening' ? 'Screening' : 'Pre-screening'}:{' '}
+          {label(fx.openingId)}
         </Typography>
         {step ? (
           <>
@@ -62,16 +63,16 @@ function ReviewStrip({ view }: { view: PatientView }) {
         ) : null}
       </Stack>
     );
-  } else if (view.decision?.kind === 'proposed') {
+  } else if (view.rec) {
     body = (
       <Typography variant="body2">
-        <b>Proposed slot:</b> {label(view.decision.openingId)}. The team commits to offer or dismisses it at the meeting.
+        <b>Recommended:</b> {label(view.rec.openingId)}. The team provisionally matches it, or declines the recommendation, at the meeting.
       </Typography>
     );
   } else if (view.blocked) {
     body = (
       <Typography variant="body2">
-        <b>Blocked: {view.blocked.label.toLowerCase()}.</b> {view.blocked.detail}
+        <b>{view.blocked.label}.</b> {view.blocked.detail}
       </Typography>
     );
   } else if (view.patient.queue.length === 0) {

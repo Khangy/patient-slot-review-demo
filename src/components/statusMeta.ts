@@ -1,76 +1,47 @@
-import type { AgendaStatus, BoardStatus, CandidateStatus, DecisionKind, BlockedReason } from '@/domain/board';
+import type { BoardStatus, PatientGroup } from '@/domain/board';
 import type { MatchResult } from '@/domain/matching';
 import type { PatientStatus } from '@/domain/types';
 import type { ToneName } from './ui';
 
 // One label and one color per status, shared by the Patients pages and the meeting board.
-// The meeting's chip vocabulary (Nov 24): To decide, Proposed, Committed, Pre-screening,
-// Screening, Blocked; "Proposed elsewhere" when the patient is only proposed for another slot.
+// The board's words (Dec 10, the boss's mockups, SR36): Recommended, Provisionally matched,
+// Confirmed, Patient accepted, Screening, Alternate, Declined.
 
+/** Where a patient stands in Thursday's review, on the patient pages. */
 export const BOARD_STATUS: Record<BoardStatus, { label: string; tone: ToneName }> = {
   seeking: { label: 'Seeking slot', tone: 'blue' },
   near_future: { label: 'Near future', tone: 'amber' },
-  pre_screening: { label: 'Pre-screening', tone: 'purple' },
+  pre_screening: { label: 'Patient accepted · pre-screening', tone: 'purple' },
   screening: { label: 'Screening', tone: 'indigo' },
-  slot_accepted: { label: 'Committed', tone: 'green' },
+  provisional: { label: 'Provisionally matched', tone: 'amber' },
+  confirmed: { label: 'Confirmed', tone: 'green' },
   no_possible: { label: 'No possible slots', tone: 'red' },
   not_queued: { label: 'Nothing queued for Optimized Match', tone: 'grey' },
 };
 
-/** The agenda row's chip: what the room does with this patient, or what it decided (SR17). */
-export const AGENDA_STATUS: Record<AgendaStatus, { label: string; tone: ToneName }> = {
-  proposed: { label: 'To decide', tone: 'blue' },
-  slot_free: { label: 'To decide', tone: 'blue' },
-  not_queued: { label: 'To decide', tone: 'blue' },
-  blocked: { label: 'Blocked', tone: 'red' },
-  committed: { label: 'Committed', tone: 'green' },
-  pre_screening: { label: 'Pre-screening', tone: 'purple' },
-  screening: { label: 'Screening', tone: 'indigo' },
-  committed_now: { label: 'Committed', tone: 'green' },
-  placed_now: { label: 'Placed by hand', tone: 'indigo' },
-  dismissed: { label: 'Dismissed', tone: 'grey' },
-  removing: { label: 'Removing at Finish', tone: 'grey' },
-  removed: { label: 'Removed', tone: 'grey' },
-  left: { label: 'Off the agenda', tone: 'grey' },
+/** The patient list's groups (SR34): the title as the boss wrote it, and its color. */
+export const GROUP: Record<PatientGroup, { title: string; chip: string; tone: ToneName }> = {
+  recommended: { title: 'Recommended - not yet matched', chip: 'Recommended', tone: 'blue' },
+  provisional: { title: 'Provisionally matched', chip: 'Provisionally matched', tone: 'amber' },
+  confirmed: { title: 'Confirmed', chip: 'Confirmed', tone: 'green' },
+  progress: { title: 'In progress · patient accepted or screening', chip: 'In progress', tone: 'purple' },
+  alternate: { title: 'Alternate · slot given to another patient', chip: 'Alternate', tone: 'grey' },
+  other_fit: { title: 'Fits an open slot · not in the plan', chip: 'Fits, not in the plan', tone: 'grey' },
+  declined: { title: 'Recommendation declined', chip: 'Declined', tone: 'grey' },
+  no_slot: { title: 'No open slot fits this week', chip: 'No open slot', tone: 'red' },
+  leaving: { title: 'Leaving the review at Finish', chip: 'Leaving at Finish', tone: 'grey' },
+  removed: { title: 'Removed at the meeting', chip: 'Removed', tone: 'grey' },
+  left: { title: 'Off the list · changed outside the meeting', chip: 'Off the list', tone: 'grey' },
 };
 
-/** The agenda's filter chips (SR17). */
-export const AGENDA_BUCKET_LABEL: Record<'decide' | 'blocked' | 'progress' | 'decided', { label: string; tone: ToneName }> = {
-  decide: { label: 'To decide', tone: 'blue' },
-  blocked: { label: 'Blocked', tone: 'red' },
-  progress: { label: 'In progress', tone: 'purple' },
-  decided: { label: 'Decided', tone: 'green' },
-};
-
-// A decision is about the patient's slot; a candidate is a patient listed under a slot.
-export const DECISION: Record<DecisionKind, { label: string; tone: ToneName }> = {
-  proposed: { label: 'Proposed', tone: 'blue' },
-  accepted: { label: 'Committed', tone: 'green' },
-  pre_screening: { label: 'Pre-screening', tone: 'purple' },
-  screening: { label: 'Screening', tone: 'indigo' },
-  dismissed: { label: 'Dismissed', tone: 'grey' },
-};
-
-export const CANDIDATE: Record<CandidateStatus, { label: string; tone: ToneName }> = {
-  accepted: { label: 'Committed', tone: 'green' },
-  pre_screening: { label: 'Pre-screening', tone: 'purple' },
-  screening: { label: 'Screening', tone: 'indigo' },
-  proposed: { label: 'Proposed', tone: 'blue' },
-  next_in_line: { label: 'Next in line', tone: 'amber' },
-  proposed_elsewhere: { label: 'Proposed elsewhere', tone: 'grey' },
-  committed_elsewhere: { label: 'Committed elsewhere', tone: 'grey' },
-  queued: { label: 'Queued for Optimized Match', tone: 'grey' },
-  dismissed: { label: 'Dismissed', tone: 'grey' },
-  not_eligible: { label: 'Not eligible', tone: 'red' },
-};
-
-export const BLOCKED: Record<BlockedReason, { tone: ToneName }> = {
-  no_slot_in_opening: { tone: 'red' },
-  seats_taken: { tone: 'amber' },
-  no_longer_eligible: { tone: 'red' },
-  dismissed: { tone: 'grey' },
-  nothing_fits: { tone: 'grey' },
-};
+/** The stepper's five stages (SR35), each in the color of its group. */
+export const STAGES: { label: string; tone: ToneName }[] = [
+  { label: 'Recommended', tone: 'blue' },
+  { label: 'Provisional Match', tone: 'amber' },
+  { label: 'Confirmed', tone: 'green' },
+  { label: 'Patient Accepted', tone: 'purple' },
+  { label: 'Screen Pass / Screen Fail', tone: 'indigo' },
+];
 
 export const PATIENT_STATUS: Record<PatientStatus, { label: string; tone: ToneName }> = {
   undeclared: { label: 'Undeclared', tone: 'amber' },

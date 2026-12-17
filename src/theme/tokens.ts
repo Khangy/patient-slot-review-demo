@@ -69,6 +69,13 @@ export const colors = {
   emeraldDark: '#059669',
   emeraldBg: 'rgba(16, 185, 129, 0.12)',
 
+  // Orange: a deadline (Patient Slot Review: a slot the sponsor releases soon, SR42). Kept apart
+  // from amber, which the board uses for a provisional match.
+  orange: '#EA580C',
+  orangeDark: '#C2410C',
+  orangeLight: '#FFEDD5',
+  orangeBorder: '#FDBA74',
+
   // Borders
   border: '#E2E8F0',
   divider: '#E2E8F0',
@@ -164,36 +171,13 @@ export const darkColors = {
   amberText: '#FDE68A',
   amber: '#FBBF24',
 
+  orangeBg: 'rgba(249, 115, 22, 0.18)',
+  orangeText: '#FDBA74',
+  orangeBorder: 'rgba(253, 186, 116, 0.45)',
+  orange: '#FB923C',
+
   greyBg: 'rgba(148, 163, 184, 0.20)',
   greyText: '#CBD5E1',
-};
-
-// ── Criterion chip categories (Patient Slot Review, SR26) ────────────────
-// Two category colors for the rationale chips: tumour type (rose) and biomarker (violet). The
-// pair is the validated pink / indigo chart pair, nudged to violet for biomarkers; both stay
-// clear of the status tones (teal brand, blue proposed, green committed, amber unknown, red not
-// met). `solid` fills a matched chip and `onSolid` is its text: white on the light surface,
-// near-black on the dark one, so a filled chip clears 4.5:1 in both modes. `fg` is the text of
-// an outlined chip and also clears 4.5:1 on the paper surface.
-export interface CategoryColor {
-  fg: string;
-  border: string;
-  solid: string;
-  onSolid: string;
-  bg: string;
-}
-
-export const categoryColors: Record<'light' | 'dark', Record<'tumour' | 'biomarker' | 'neutral', CategoryColor>> = {
-  light: {
-    tumour: { fg: '#9D174D', border: '#DB2777', solid: '#BE185D', onSolid: '#FFFFFF', bg: '#FCE7F3' },
-    biomarker: { fg: '#5B21B6', border: '#7C3AED', solid: '#6D28D9', onSolid: '#FFFFFF', bg: '#EDE9FE' },
-    neutral: { fg: '#334155', border: '#94A3B8', solid: '#E2E8F0', onSolid: '#1E293B', bg: '#F1F5F9' },
-  },
-  dark: {
-    tumour: { fg: '#F9A8D4', border: '#F472B6', solid: '#F472B6', onSolid: '#1F0A16', bg: 'rgba(244, 114, 182, 0.18)' },
-    biomarker: { fg: '#C4B5FD', border: '#A78BFA', solid: '#A78BFA', onSolid: '#160C2E', bg: 'rgba(167, 139, 250, 0.2)' },
-    neutral: { fg: '#CBD5E1', border: 'rgba(203, 213, 225, 0.5)', solid: 'rgba(148, 163, 184, 0.28)', onSolid: '#E2E8F0', bg: 'rgba(148, 163, 184, 0.16)' },
-  },
 };
 
 // ── Typography tokens ────────────────────────────────────────────────────

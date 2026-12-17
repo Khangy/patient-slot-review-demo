@@ -1,10 +1,12 @@
 // The demo is pinned to the Thursday meeting morning so dates read the same whenever it is
 // opened. Dates are calendar days ('YYYY-MM-DD') and datetimes are local, minute precision
 // ('YYYY-MM-DDTHH:mm'); both are parsed as LOCAL time (never UTC) so nothing shows a day early.
+// The demo clock adds seconds ('YYYY-MM-DDTHH:mm:ss') so a decision, Finish and the next Run
+// snapshot made within one minute still order correctly; every display shows minutes.
 
-export const TODAY = '2026-11-12'; // Thursday
-export const MEETING_SNAPSHOT_AT = '2026-11-12T08:14';
-const DEMO_CLOCK_START = '2026-11-12T08:20';
+export const TODAY = '2026-12-10'; // Thursday
+export const MEETING_SNAPSHOT_AT = '2026-12-10T08:14';
+const DEMO_CLOCK_START = '2026-12-10T08:20';
 const MAX_ELAPSED_MS = 9 * 60 * 60 * 1000; // the clock stops at 5:20 PM on meeting day
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -23,10 +25,11 @@ export const toDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-$
 export const toDateTime = (d: Date) => `${toDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 export const dayOf = (iso: string) => iso.slice(0, 10);
 
-/** Demo "now": the meeting morning plus real time elapsed since the demo was (re)started. */
+/** Demo "now": the meeting morning plus real time elapsed since the demo was (re)started, to the second. */
 export function demoNow(clockStartedAt: number): string {
   const elapsed = Math.min(Math.max(Date.now() - clockStartedAt, 0), MAX_ELAPSED_MS);
-  return toDateTime(new Date(parseLocal(DEMO_CLOCK_START).getTime() + elapsed));
+  const d = new Date(parseLocal(DEMO_CLOCK_START).getTime() + elapsed);
+  return `${toDateTime(d)}:${pad(d.getSeconds())}`;
 }
 
 export function addDays(day: string, n: number): string {
@@ -48,25 +51,25 @@ export function nextBusinessDay(day: string, offset = 1): string {
   return d;
 }
 
-/** "Nov 13" */
+/** "Dec 11" */
 export function fmtShort(iso: string): string {
   const d = parseLocal(iso);
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-/** "Thu Nov 13" */
+/** "Fri Dec 11" */
 export function fmtWeekday(iso: string): string {
   const d = parseLocal(iso);
   return `${WEEKDAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-/** "Nov 13, 2026" */
+/** "Dec 11, 2026" */
 export function fmtLong(iso: string): string {
   const d = parseLocal(iso);
   return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
 
-/** "11/13/2026" — the app's table format */
+/** "12/11/2026", the app's table format */
 export function fmtNumeric(iso: string): string {
   const d = parseLocal(iso);
   return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${d.getFullYear()}`;
@@ -79,7 +82,7 @@ export function fmtTime(iso: string): string {
   return `${h % 12 === 0 ? 12 : h % 12}:${pad(d.getMinutes())} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
-/** "8:14 AM" when today, else "Nov 6, 8:14 AM" */
+/** "8:14 AM" when today, else "Dec 4, 8:14 AM" */
 export function fmtWhen(iso: string): string {
   if (!iso.includes('T')) return fmtShort(iso);
   return dayOf(iso) === TODAY ? fmtTime(iso) : `${fmtShort(iso)}, ${fmtTime(iso)}`;

@@ -91,7 +91,7 @@ export function statusSummary(view: PatientView, board: Board, trials: Trial[]):
   const p = view.patient;
   const label = (oid: string) => labelFor(trials, oid);
   const fx = view.fixedPairing;
-  if (fx?.status === 'accepted') return { label: 'Committed', tone: 'green', sub: label(fx.openingId) };
+  if (fx?.status === 'accepted') return board.isPending(fx) ? { label: 'Provisionally matched', tone: 'amber', sub: label(fx.openingId) } : { label: 'Confirmed', tone: 'green', sub: label(fx.openingId) };
   if (fx?.status === 'pre_screening') return { label: 'Pre-screening', tone: 'purple', sub: label(fx.openingId) };
   if (fx?.status === 'screening') return { label: 'Screening', tone: 'indigo', sub: label(fx.openingId) };
   if (p.elsewhere) return { label: p.elsewhere.step, tone: 'indigo', sub: `${p.elsewhere.trial}${p.elsewhere.upn ? ` · UPN ${p.elsewhere.upn}` : ''}` };
@@ -102,10 +102,10 @@ export function statusSummary(view: PatientView, board: Board, trials: Trial[]):
     sub = `${n} match${n === 1 ? '' : 'es'}`;
   } else if (p.status === 'not_seeking') {
     sub = p.notSeekingReason ? NOT_SEEKING_LABEL[p.notSeekingReason] : undefined;
-  } else if (view.decision?.kind === 'proposed') {
-    sub = `Proposed slot · ${label(view.decision.openingId)}`;
+  } else if (view.rec) {
+    sub = `Recommended · ${label(view.rec.openingId)}`;
   } else if (view.blocked) {
-    sub = `Blocked · ${view.blocked.label.toLowerCase()}`;
+    sub = view.blocked.short;
   } else if (p.queue.length) {
     sub = `Queued for Optimized Match · ${label(p.queue[0].openingId)}`;
   } else if (p.watches.length) {

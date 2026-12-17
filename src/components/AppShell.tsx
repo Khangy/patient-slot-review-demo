@@ -72,17 +72,20 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
             not connected to SphinxMatch.
           </Typography>
           <Typography>
-            <b>All data is invented test data.</b> No real patients, trials or staff. The demo day is <b>Thursday, Nov 12, 2026</b>, so every date reads relative to
+            <b>All data is invented test data.</b> No real patients, trials or staff. The demo day is <b>Thursday, Dec 10, 2026</b>, so every date reads relative to
             that meeting.
           </Typography>
           <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { mb: 0.5 } }}>
             <li>
-              <b>Viewing as</b> (top right) switches between the PI, a physician, the CRC and the research nurse, so the agenda filter's "Next steps assigned to" shows each person's steps.
+              <b>Viewing as</b> (top right) switches between the PI, a physician, the CRC and the research nurse; once matches are confirmed, "Next steps assigned to"
+              (an icon by the patient list) shows each person's steps.
             </li>
             <li>
-              <b>Patient Slot Review</b> has one view switch: <b>By patient</b> walks the agenda one patient at a time, grouped by main physician (Previous / Next,
-              or J and K), <b>By trial</b> walks the trials the same way, and <b>Matrix</b> shows every patient against every open slot. <b>Finish meeting</b> commits
-              the decisions, and its button becomes Run snapshot for the next meeting.
+              <b>Patient Slot Review</b> opens on the recommended plan ("3 of 6 patients matched · 3 of 3 open slots used"). <b>By Patient</b> walks the patients
+              one at a time (Previous / Next, or J and K), grouped by where each stands: Recommended, Provisionally matched, Alternate, No open slot fits this week.
+              Each card says why in plain sentences. <b>By Slot</b> walks the cohorts, most urgent first (slots the sponsor releases within 7 days), and{' '}
+              <b>Matrix</b> shows every patient against every open slot. <b>Provisionally Match</b> is one click; <b>Finish Meeting → Confirm Matches</b> confirms the
+              matches, and its button becomes Run snapshot for the next meeting.
             </li>
             <li>
               <b>Slot Review (Nov 20)</b> is the earlier board, as it was on GitHub Pages before the Nov 24 and 25 changes, kept for comparison. It has its own
@@ -94,7 +97,7 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
             <li>
               <b>Questions for you</b> lists the open decisions. Answers stay in this browser; Copy answers sends them back.
             </li>
-            <li>Everything you click (commit, dismiss, queue, restage) changes the data. <b>Reset demo</b> in the settings menu restores the starting point.</li>
+            <li>Everything you click (match, decline, queue, restage) changes the data. <b>Reset demo</b> in the settings menu restores the starting point.</li>
           </Box>
         </Stack>
       </DialogContent>
@@ -154,7 +157,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Toolbar sx={{ gap: 1, flexWrap: 'wrap', py: { xs: 1, md: 0 }, minHeight: { xs: 56, md: 60 } }}>
           <Stack direction="row" alignItems="baseline" spacing={1} sx={{ mr: 1 }}>
             <Typography sx={{ fontWeight: 700, letterSpacing: '-0.01em', color: '#5EEAD4', fontSize: 18 }}>SphinxMatch</Typography>
-            <Typography sx={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', display: { xs: 'none', sm: 'block' } }}>{SITE_NAME} · demo</Typography>
+            <Typography sx={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', display: { xs: 'none', xl: 'block' } }}>{SITE_NAME} · demo</Typography>
           </Stack>
           <NavButton to="/patients">Patients</NavButton>
           <NavButton to="/slot-review">Patient Slot Review</NavButton>
@@ -168,7 +171,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Box sx={{ flex: 1 }} />
           <Tooltip title="Every date in the demo is relative to this Thursday meeting">
             <Typography sx={{ fontSize: 12.5, color: 'rgba(255,255,255,0.75)', display: { xs: 'none', lg: 'block' }, mr: 1 }}>
-              {fmtWeekday(TODAY)}, 2026 · {fmtTime(now())}
+              {fmtWeekday(TODAY)} · {fmtTime(now())}
             </Typography>
           </Tooltip>
           <FormControlLabel
@@ -267,7 +270,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <DialogTitle>Reset the demo?</DialogTitle>
         <DialogContent>
           <Typography>
-            Every commit, dismissal, queue, status and staging change goes back to the start of the meeting, on both slot review tabs. Your answers to the
+            Every match, decline, queue, status and staging change goes back to the start of the meeting, on both slot review tabs. Your answers to the
             questions are kept.
           </Typography>
         </DialogContent>

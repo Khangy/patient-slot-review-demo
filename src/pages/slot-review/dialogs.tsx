@@ -18,27 +18,28 @@ import SearchIcon from '@mui/icons-material/Search';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { DismissReason, Pairing, PlaceReason, Step, UserId } from '@/domain/types';
 import { TEAM, SITE_NAME } from '@/domain/seed';
-import { addDays, fmtShort, fmtTime, fmtWeekday, fmtWhen, nextBusinessDay, TODAY } from '@/domain/dates';
+import { fmtTime, fmtWeekday, fmtWhen, nextBusinessDay, TODAY } from '@/domain/dates';
 import { labelFor, member } from '@/domain/names';
-import { dxStage, keyMarker } from '@/domain/summary';
+import { clinicalShort } from '@/domain/summary';
 import {
-  alternativesFor,
   dismissReasonLabel,
   isHeld,
+  planCounts,
   PLACE_REASONS,
   placeReasonLabel,
-  simulatePlace,
+  simulateMove,
   simulateRevert,
-  type PatientView,
+  type PlaceChange,
   type RevertOutcome,
 } from '@/domain/board';
-import { canSetMainPhysician, isPendingDecision, isPhysician, useStore, type CommitPlan } from '@/state/store';
+import { canSetMainPhysician, defaultPlan, isPendingDecision, isPhysician, useStore } from '@/state/store';
 import { useToast } from '@/components/Toast';
-import { PersonTag, ToneChip, Mono } from '@/components/ui';
-import { PATIENT_STATUS } from '@/components/statusMeta';
+import { ToneChip, Mono } from '@/components/ui';
+import { GROUP, PATIENT_STATUS } from '@/components/statusMeta';
 import { currentStep, dueInfo, useBoardUi } from './boardUi';
-import { buildAgenda } from './agenda';
+import { buildPatientList } from './agenda';
 import { Muted } from './parts';
+import { consequenceOf, list } from './reasons';
 
 function PersonSelect({ label, value, onChange }: { label: string; value: UserId; onChange: (u: UserId) => void }) {
   return (
@@ -87,103 +88,6 @@ function DialogList({ title, items, empty }: { title: string; items: ReactNode[]
   );
 }
 
-// ── Commit to offer (SR3) ───────────────────────────────────────────────
-
-export function CommitDialog({
-  target,
-  onClose,
-  onConfirm,
-  title,
-  intro,
-  firstStep = 'Committed to offer at the meeting',
-  confirmLabel = 'Commit to offer',
-  canConfirm = true,
-}: {
-  target: { patientId: string; openingId: string };
-  onClose: () => void;
-  onConfirm: (plan: CommitPlan) => void;
-  /** Place by hand reuses this dialog with its own title, intro and button */
-  title?: string;
-  intro?: ReactNode;
-  firstStep?: string;
-  confirmLabel?: string;
-  canConfirm?: boolean;
-}) {
-  const { state, board, me, now } = useStore();
-  const ui = useBoardUi();
-  // A5: the patient's other slots and what choosing one would cost, priced once on open.
-  const [alts] = useState(() => (!intro ? alternativesFor(state, board, target.patientId, me.id, now()).filter((a) => a.openingId !== target.openingId) : []));
-  const [consentBy, setConsentBy] = useState<UserId>('u-maya');
-  const [consentDue, setConsentDue] = useState(nextBusinessDay(TODAY));
-  const [labsBy, setLabsBy] = useState<UserId>('u-luis');
-  const opening = labelFor(state.trials, target.openingId, true);
-  const proposed = board.patientById[target.patientId]?.decision?.kind === 'proposed';
-  const meetingOpen = state.meeting.status === 'open';
-  return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ pb: 0.5 }}>{title ?? `Commit to offer: ${ui.nameOf(target.patientId)} → ${opening}`}</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ pt: 0.5 }}>
-          {intro ?? (
-            <Stack spacing={0.75}>
-              <Muted>
-                {proposed
-                  ? 'The snapshot proposal: of every plan, the one that seats the most patients.'
-                  : 'First in line from the snapshot for a slot the meeting freed.'}{' '}
-                Commit to offer holds the slot; the physician presents the trial at the patient's next appointment. Each next step gets a person and a date.
-              </Muted>
-              {alts.map((a) => (
-                <Muted key={a.openingId} size={13.5}>
-                  Also possible: <b>{labelFor(state.trials, a.openingId)}</b>:{' '}
-                  {a.strands.length
-                    ? `placing ${ui.nameOf(target.patientId)} there instead leaves ${a.strands.map(ui.nameOf).join(' and ')} without a slot.`
-                    : 'placing them there costs no one a slot.'}
-                </Muted>
-              ))}
-            </Stack>
-          )}
-          <Stack spacing={1.5}>
-            {/* not ticked yet: it is recorded when the room confirms */}
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <StepDot n="1" />
-              <Typography sx={{ fontWeight: 600, flex: 1, minWidth: 180 }}>{firstStep}</Typography>
-              <PersonTag userId={me.id} suffix={`· recorded when you confirm, ${fmtShort(TODAY)}`} />
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <StepDot n="2" current />
-              <Typography sx={{ fontWeight: 600, flex: 1, minWidth: 180 }}>Consent call</Typography>
-              <PersonSelect label="Assigned to" value={consentBy} onChange={setConsentBy} />
-              <DateField label="Due" value={consentDue} onChange={setConsentDue} />
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <StepDot n="3" />
-              <Typography sx={{ fontWeight: 600, flex: 1, minWidth: 180 }}>Book pre-screen labs</Typography>
-              <PersonSelect label="Assigned to" value={labsBy} onChange={setLabsBy} />
-              <Muted>after consent</Muted>
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-              <StepDot n="4" />
-              <Typography sx={{ flex: 1, minWidth: 180 }}>Pre-screening opens on the patient's Enrollment tab</Typography>
-              <Muted>automatic</Muted>
-            </Box>
-          </Stack>
-          <Muted size={13.5}>
-            The slot is held 7 days for consent (until {fmtWeekday(addDays(TODAY, 7))}). Near future shows it as Held for consent: it may reopen if consent is not reached by
-            then.
-            {meetingOpen ? ' The decision is committed when the meeting finishes; until then Undo puts it back.' : ''}
-          </Muted>
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" disabled={!consentDue || !canConfirm} onClick={() => onConfirm({ consentBy, consentDue, labsBy })}>
-          {confirmLabel}
-        </Button>
-      </DialogActions>
-    </Dialog>
-  );
-}
-
 export function StepDot({ n, done, current }: { n: string; done?: boolean; current?: boolean }) {
   return (
     <Box
@@ -209,126 +113,94 @@ export function StepDot({ n, done, current }: { n: string; done?: boolean; curre
   );
 }
 
-// ── Place by hand (SR5) ─────────────────────────────────────────────────
-
 const chipGroupSx = {
   flexWrap: 'wrap',
   gap: 1,
   '& .MuiToggleButton-root': { borderRadius: '999px !important', border: '1px solid', borderColor: 'divider', textTransform: 'none', px: 1.75, ml: '0 !important' },
 } as const;
 
-/** What placing this patient by hand does to everyone else's proposals, in patients' names. */
-export function placeChangeLines(
-  sim: { released?: string; changes: ReturnType<typeof simulatePlace>['changes'] },
-  patientId: string,
-  nameOf: (id: string) => string,
-  label: (oid: string) => string,
-): string[] {
-  const lines: string[] = [];
-  if (sim.released) lines.push(`${nameOf(patientId)}'s proposal for ${label(sim.released)} is released; that slot waits for the next in line or the next snapshot.`);
-  for (const c of sim.changes) {
-    const who = nameOf(c.patientId);
-    if (c.from && c.to) lines.push(`${who} moves from ${label(c.from)} to ${label(c.to)}.`);
-    else if (c.from)
-      lines.push(
-        c.blockedReason === 'seats_taken'
-          ? `${who} loses the proposal for ${label(c.from)} and has no other open slot on their queue${c.blockedLabel === 'Next in line' ? ': next in line if one frees up' : ''}.`
-          : `${who} loses the proposal for ${label(c.from)} and is blocked${c.blockedLabel ? ` (${c.blockedLabel.toLowerCase()})` : ''}.`,
-      );
-    else if (c.to) lines.push(`${who} is proposed for ${label(c.to)}.`);
-  }
-  return lines;
-}
+// ── Match by hand (SR5, SR39) ───────────────────────────────────────────
 
-export function PlaceDialog({
-  target,
-  onClose,
-  onConfirm,
-}: {
-  target: { patientId: string; openingId: string };
-  onClose: () => void;
-  onConfirm: (plan: CommitPlan, reason: PlaceReason, note: string) => void;
-}) {
+/**
+ * "Provisionally Match {name}" on a slot the plan gave someone else: a short confirmation,
+ * because it moves other patients. It says what moves, asks why, and uses the default steps
+ * (SR40), reassignable after Confirm Matches.
+ */
+export function PlaceDialog({ target, onClose, onConfirm }: { target: { patientId: string; openingId: string }; onClose: () => void; onConfirm: (reason: PlaceReason, note: string) => void }) {
   const { state, board, me, now } = useStore();
   const ui = useBoardUi();
   const [reason, setReason] = useState<PlaceReason | null>(null);
   const [note, setNote] = useState('');
   const { patientId, openingId } = target;
-  const label = (oid: string) => labelFor(state.trials, oid);
-  // Planned once, when the dialog opens: the preview of what the placement changes.
-  const [sim] = useState(() => simulatePlace(state, board, patientId, openingId, me.id, now()));
-  const p = board.patientById[patientId]?.patient;
-  if (!p) return null;
-  const queued = p.queue.some((e) => e.openingId === openingId);
-  const dismissed = state.pairings.find((pr) => pr.patientId === patientId && pr.openingId === openingId && pr.status === 'dismissed');
-  const lines = placeChangeLines(sim, patientId, ui.nameOf, label);
-  // A free slot changes nobody's proposal, but whoever is first in line for it still goes without.
-  const ov = board.openingById[openingId];
-  const firstInLine = ov && ov.unfilled > 0 ? ov.nextInLine.find((x) => x !== patientId) : undefined;
-  if (firstInLine && ov.unfilled <= 1) lines.push(`${ui.nameOf(firstInLine)} is first in line for this slot and stays without one.`);
+  // Planned once, when the dialog opens: the preview of what the match moves.
+  const [sim] = useState(() => simulateMove(state, board, patientId, openingId, me.id, now()));
+  const pv = board.patientById[patientId];
+  if (!pv) return null;
+  const queued = pv.patient.queue.some((e) => e.openingId === openingId);
+  const declined = state.pairings.find((pr) => pr.patientId === patientId && pr.openingId === openingId && pr.status === 'dismissed');
+  const c = sim ? consequenceOf({ board, state, nameOf: ui.nameOf }, sim) : null;
+  const lines = c ? [...(c.lead ? [`${c.lead}.`] : []), ...c.moves.map((m) => `${m}.`), ...c.unmatched.map((u) => `${u} becomes unmatched.`), c.plan] : [];
   const needsNote = reason === 'other' && !note.trim();
-
-  const intro = (
-    <Stack spacing={1.5}>
-      <Muted>
-        {queued ? 'Queued for Optimized Match.' : 'Not queued for Optimized Match.'} Placing by hand overrides the snapshot's plan and holds the slot, like Commit to
-        offer.
-      </Muted>
-      {p.status !== 'seeking' ? <Muted size={13.5}>Their status changes from {PATIENT_STATUS[p.status].label} to Seeking.</Muted> : null}
-      {dismissed ? <Muted size={13.5}>Dismissed earlier at this meeting ({dismissReasonLabel(dismissed.dismissReason)}). Placing replaces the dismissal.</Muted> : null}
-      <Box sx={{ p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1.5 }}>
-        <Box sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>What else changes</Box>
-        {lines.length ? (
-          <Box component="ul" sx={{ m: 0, pl: 2.25, fontSize: 14, lineHeight: 1.55 }}>
-            {lines.map((l) => (
-              <li key={l}>{l}</li>
-            ))}
-          </Box>
-        ) : (
-          <Muted size={13.5}>No one else's proposal changes: the slot was not proposed to anyone, and nobody is in line for it.</Muted>
-        )}
-      </Box>
-      <Box>
-        <Box sx={{ fontWeight: 600, fontSize: 14, mb: 0.75 }} id="place-reason-label">
-          Why place by hand?
-        </Box>
-        <ToggleButtonGroup exclusive value={reason} onChange={(_, v: PlaceReason | null) => setReason(v)} aria-labelledby="place-reason-label" sx={chipGroupSx}>
-          {PLACE_REASONS.map((r) => (
-            <ToggleButton key={r.value} value={r.value} size="small">
-              {r.label}
-            </ToggleButton>
-          ))}
-        </ToggleButtonGroup>
-        <TextField
-          label={reason === 'other' ? 'Note' : 'Note (optional)'}
-          placeholder="e.g. rapid progression, cannot wait for next week's snapshot"
-          size="small"
-          fullWidth
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          sx={{ mt: 1.25 }}
-        />
-      </Box>
-    </Stack>
-  );
-
+  const plan = defaultPlan();
+  const name = ui.nameOf(patientId);
   return (
-    <CommitDialog
-      target={{ patientId, openingId }}
-      title={`Place by hand: ${ui.nameOf(patientId)} → ${labelFor(state.trials, openingId, true)}`}
-      intro={intro}
-      firstStep="Placed at the meeting"
-      confirmLabel="Place and assign"
-      canConfirm={!!reason && !needsNote}
-      onClose={onClose}
-      onConfirm={(plan) => {
-        if (reason) onConfirm(plan, reason, note);
-      }}
-    />
+    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ pb: 0.5 }}>
+        Provisionally Match {name} → {labelFor(state.trials, openingId)}?
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={1.75} sx={{ pt: 0.5 }}>
+          <Typography sx={{ fontSize: 15 }}>
+            This overrides the snapshot's plan.{queued ? '' : ` ${name} is not queued for this slot.`}
+            {pv.patient.status !== 'seeking' ? ` Their status changes from ${PATIENT_STATUS[pv.patient.status].label} to Seeking.` : ''}
+            {declined ? ` It replaces the decline made earlier (${dismissReasonLabel(declined.dismissReason).toLowerCase()}).` : ''}
+          </Typography>
+          <Box sx={{ p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1.5 }}>
+            <Box sx={{ fontWeight: 700, fontSize: 14, mb: 0.5 }}>What else changes</Box>
+            <Box component="ul" sx={{ m: 0, pl: 2.25, fontSize: 15, lineHeight: 1.6 }}>
+              {lines.map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </Box>
+          </Box>
+          <Box>
+            <Box sx={{ fontWeight: 700, fontSize: 14, mb: 0.75 }} id="place-reason-label">
+              Why match by hand?
+            </Box>
+            <ToggleButtonGroup exclusive value={reason} onChange={(_, v: PlaceReason | null) => setReason(v)} aria-labelledby="place-reason-label" sx={chipGroupSx}>
+              {PLACE_REASONS.map((r) => (
+                <ToggleButton key={r.value} value={r.value} size="small">
+                  {r.label}
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+            <TextField
+              label={reason === 'other' ? 'Note' : 'Note (optional)'}
+              placeholder="e.g. rapid progression, cannot wait for next week's snapshot"
+              size="small"
+              fullWidth
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              sx={{ mt: 1.25 }}
+            />
+          </Box>
+          <Muted size={13.5}>
+            Next steps: consent call by {member(plan.consentBy).short}, due {fmtWeekday(plan.consentDue)}; labs by {member(plan.labsBy).short} after consent. Hand off reassigns a step after
+            Confirm Matches. Until then Remove Match puts everyone back.
+          </Muted>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" color="warning" disabled={!reason || needsNote || !sim} onClick={() => reason && onConfirm(reason, note)}>
+          Provisionally Match
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
-// ── Dismiss with a reason (A6) ──────────────────────────────────────────
+// ── Decline Recommendation, with a reason (A6) ──────────────────────────
 
 const REASONS: { value: DismissReason; label: string }[] = [
   { value: 'patient_declined', label: 'Patient declined' },
@@ -354,12 +226,12 @@ export function DismissDialog({
   const next = ov?.nextInLine.find((pid) => pid !== target.patientId);
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ pb: 0.5 }}>Dismiss: why not this slot?</DialogTitle>
+      <DialogTitle sx={{ pb: 0.5 }}>Decline Recommendation: why not this slot?</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 0.5 }}>
-          <Muted>
-            {ui.nameOf(target.patientId)} → {labelFor(state.trials, target.openingId, true)}. The patient stays queued for Optimized Match. The slot stays free until
-            the room commits {next ? `the next in line (${ui.nameOf(next)})` : 'someone'} or the next snapshot plans it.
+          <Muted size={15}>
+            {ui.nameOf(target.patientId)} → {labelFor(state.trials, target.openingId)}. {ui.nameOf(target.patientId)} stays queued for Optimized Match.{' '}
+            {next ? `The slot goes to its 1st alternate, ${ui.nameOf(next)}, as a recommendation.` : 'No alternate this week: the slot stays open until the next snapshot.'}
           </Muted>
           <ToggleButtonGroup exclusive value={reason} onChange={(_, v: DismissReason | null) => setReason(v)} aria-label="Reason" sx={chipGroupSx}>
             {REASONS.map((r) => (
@@ -381,25 +253,35 @@ export function DismissDialog({
       <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="contained" color="error" disabled={!reason} onClick={() => reason && onConfirm(reason, note)}>
-          Dismiss
+          Decline Recommendation
         </Button>
       </DialogActions>
     </Dialog>
   );
 }
 
-// ── Revert after the meeting (SR10) ─────────────────────────────────────
+// ── Revert after Confirm Matches (SR10) ─────────────────────────────────
+
+/** What reverting a confirmed match changes for everyone else, in patients' names. */
+function revertChangeLines(changes: PlaceChange[], nameOf: (id: string) => string, label: (oid: string) => string): string[] {
+  return changes.map((c) => {
+    const who = nameOf(c.patientId);
+    if (c.from && c.to) return `${who} moves from ${label(c.from)} to ${label(c.to)}.`;
+    if (c.from) return `${who} loses the recommendation for ${label(c.from)}.`;
+    return `${who} is recommended for ${label(c.to!)}.`;
+  });
+}
 
 const OUTCOMES: { value: RevertOutcome; label: string; help: string }[] = [
   {
     value: 'reopen',
     label: 'Keep them queued',
-    help: 'The slot is released. They stay queued for Optimized Match, and the next snapshot may offer them the same slot again.',
+    help: 'The slot is released. They stay queued for Optimized Match, and the next snapshot may recommend them for the same slot again.',
   },
   {
     value: 'dismiss',
-    label: 'Release and dismiss',
-    help: 'The slot is released and this pairing is dismissed, so it is not proposed again until someone undoes the dismissal.',
+    label: 'Release and decline',
+    help: 'The slot is released and this pairing is declined, so it is not recommended again until someone undoes the decline.',
   },
 ];
 
@@ -426,16 +308,16 @@ export function RevertDialog({
   const label = (oid: string) => labelFor(state.trials, oid);
   const who = ui.nameOf(patientId);
   const what =
-    pairing.status === 'pre_screening' ? 'In pre-screening since' : pairing.status === 'screening' ? 'In screening since' : pairing.placedByHand ? 'Placed by hand' : 'Committed to offer';
+    pairing.status === 'pre_screening' ? 'Patient accepted (pre-screening) since' : pairing.status === 'screening' ? 'In screening since' : pairing.placedByHand ? 'Matched by hand' : 'Confirmed';
   const open = pairing.steps.filter((s) => !s.doneAt && !s.auto && s.assignee);
   const done = pairing.steps.filter((s) => s.doneAt && s.kind !== 'accepted');
   const sim = outcome ? sims[outcome] : null;
   const lines = sim
     ? [
         sim.own.to
-          ? `${who} is proposed for ${label(sim.own.to)}${sim.own.to === openingId ? ' again' : ''}.`
-          : `${who} has no proposal${sim.own.blockedLabel ? ` (${sim.own.blockedLabel.toLowerCase()})` : ''}.`,
-        ...placeChangeLines({ changes: sim.changes }, patientId, ui.nameOf, label),
+          ? `${who} is recommended for ${label(sim.own.to)}${sim.own.to === openingId ? ' again' : ''}.`
+          : `${who} has no recommendation${sim.own.blockedLabel ? ` (${sim.own.blockedLabel.toLowerCase()})` : ''}.`,
+        ...revertChangeLines(sim.changes, ui.nameOf, label),
       ]
     : [];
 
@@ -480,7 +362,7 @@ export function RevertDialog({
           {outcome ? (
             <TextField
               label="Note (optional)"
-              placeholder={outcome === 'dismiss' ? 'e.g. declined at the consent call' : 'e.g. committed for the wrong patient'}
+              placeholder={outcome === 'dismiss' ? 'e.g. declined at the consent call' : 'e.g. matched to the wrong patient'}
               size="small"
               fullWidth
               value={note}
@@ -553,9 +435,9 @@ export function HandOffDialog({
 // ── Remove from review (SR14) ───────────────────────────────────────────
 
 /**
- * A pending decision: the patient stays on the agenda ("Removing at Finish") with their slots
- * freed for the meeting, and Finish meeting marks them Not seeking. Only the main physician can
- * set them back afterwards, so a patient with no main physician needs one first: the picker is
+ * A pending decision: the patient stays on the list ("Leaving the review at Finish") with their
+ * slots freed for the meeting, and Finish marks them Not seeking. Only the main physician can set
+ * them back afterwards, so a patient with no main physician needs one first: the picker is
  * required, and choosing assigns it before the removal.
  */
 export function RemoveFromReviewDialog({ patientId, onClose, onConfirm }: { patientId: string; onClose: () => void; onConfirm: (physicianId: UserId | null) => void }) {
@@ -571,23 +453,24 @@ export function RemoveFromReviewDialog({ patientId, onClose, onConfirm }: { pati
   const physician = p.mainPhysicianId ? member(p.mainPhysicianId).short : null;
   const needs = !p.mainPhysicianId;
   const mayAssign = canSetMainPhysician(me);
-  const next = pv.decision?.kind === 'proposed' ? board.openingById[pv.decision.openingId]?.nextInLine.find((x) => x !== patientId) : undefined;
+  const rec = pv.rec && !fx ? pv.rec.openingId : undefined;
+  const next = rec ? board.openingById[rec]?.nextInLine.find((x) => x !== patientId) : undefined;
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth aria-describedby="remove-review-text">
       <DialogTitle sx={{ pb: 0.5 }}>Remove {ui.nameOf(patientId)} from the review?</DialogTitle>
       <DialogContent>
         <Stack spacing={1.5} sx={{ pt: 0.5 }} id="remove-review-text">
           <Typography sx={{ fontSize: 15 }}>
-            They stay on the agenda marked <b>Removing at Finish</b>, and their slots are freed for this meeting. When the meeting finishes they are marked{' '}
+            They stay on the list under <b>Leaving the review at Finish</b>, and their slots are freed for this meeting. When the meeting finishes they are marked{' '}
             <b>Not seeking</b> with the reason <b>Removed at the meeting</b>. Undo is there until then.
           </Typography>
           <Box component="ul" sx={{ m: 0, pl: 2.5, fontSize: 14.5, lineHeight: 1.6 }}>
-            {pv.decision?.kind === 'proposed' ? (
+            {rec ? (
               <li>
-                The proposal for {label(pv.decision.openingId)} is freed now{next ? `: ${ui.nameOf(next)} is next in line` : ''}.
+                The recommendation for {label(rec)} is freed now{next ? `: ${ui.nameOf(next)} is its 1st alternate` : ''}.
               </li>
             ) : null}
-            {fx ? <li>The held slot in {label(fx.openingId)} is freed now, and released with its open steps at Finish.</li> : null}
+            {fx ? <li>The slot matched in {label(fx.openingId)} is freed now, and released with its open steps at Finish.</li> : null}
             <li>{p.queue.length ? `At Finish, queued trials are released: ${p.queue.map((e) => label(e.openingId)).join(', ')}.` : 'Nothing is queued for Optimized Match, so no queued trial is released.'}</li>
             <li>{watches.length ? `At Finish, watches end: ${watches.join(', ')}.` : 'No trial watches to end.'}</li>
           </Box>
@@ -629,7 +512,7 @@ export function RemoveFromReviewDialog({ patientId, onClose, onConfirm }: { pati
   );
 }
 
-// ── Finish meeting (SR13) ───────────────────────────────────────────────
+// ── Finish Meeting → Confirm Matches (SR13) ─────────────────────────────
 
 export function FinishMeetingDialog({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) {
   const { state, board } = useStore();
@@ -637,66 +520,68 @@ export function FinishMeetingDialog({ onClose, onConfirm }: { onClose: () => voi
   const label = (oid: string) => labelFor(state.trials, oid);
   const removing = new Set(state.meeting.removals.map((r) => r.patientId));
   const decided = state.pairings.filter((pr) => isPendingDecision(state, pr) && !removing.has(pr.patientId));
-  const committed = decided.filter((pr) => isHeld(pr) && !pr.placedByHand);
-  const placed = decided.filter((pr) => isHeld(pr) && pr.placedByHand);
-  const dismissed = decided.filter((pr) => pr.status === 'dismissed');
+  const matched = decided.filter((pr) => isHeld(pr));
+  const declined = decided.filter((pr) => pr.status === 'dismissed');
   const consent = (pr: Pairing) => {
     const s = pr.steps.find((x) => x.kind === 'consent_call' && !x.doneAt);
     return s?.assignee ? ` · consent call: ${member(s.assignee).short}${s.due ? `, due ${fmtWeekday(s.due)}` : ''}` : '';
   };
   // SR18: what the room leaves open, so finishing is a choice and not a surprise
-  const toDecide = board.agendaOrder.map((e) => board.patientById[e.patientId]).filter((v) => v?.agenda?.bucket === 'decide');
-  const pending = (v: PatientView) => {
-    const a = v.agenda!;
-    if (a.status === 'proposed') return `proposed for ${label(v.decision!.openingId)}, stays proposed until the next snapshot`;
-    if (a.status === 'slot_free') return `free slot in ${a.freeOpeningIds.map(label).join(', ')}`;
-    return `not queued, fits ${v.possibleNow.length} open slot${v.possibleNow.length === 1 ? '' : 's'}`;
+  const notMatched = board.agendaOrder.map((e) => board.patientById[e.patientId]).filter((v) => v?.group === 'recommended' && v.rec);
+  const expires = (oid: string) => {
+    const on = board.openingById[oid]?.opening.expiresOn;
+    return on ? ` (the sponsor releases it ${fmtWeekday(on)})` : '';
   };
-  const openSlots = board.openings.filter((o) => o.openNow > 0);
-  const openCount = openSlots.reduce((n, o) => n + o.openNow, 0);
+  const free = board.openings.filter((o) => o.opening.state === 'open' && o.unfilled > 0 && !notMatched.some((v) => v.rec?.openingId === o.opening.id));
+  const freeCount = free.reduce((n, o) => n + o.unfilled, 0);
+  const counts = planCounts(board);
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth aria-describedby="finish-meeting-text">
-      <DialogTitle sx={{ pb: 0.5 }}>Finish the meeting?</DialogTitle>
+      <DialogTitle sx={{ pb: 0.5 }}>Finish Meeting → Confirm Matches?</DialogTitle>
       <DialogContent>
         <Stack spacing={1.75} sx={{ pt: 0.5 }}>
           <Typography id="finish-meeting-text" sx={{ fontSize: 15 }}>
-            Finishing commits the decisions below, notifies each step's owner, and lets {SITE_NAME} run the next snapshot. The board is read-only until then:
-            Undo is no longer offered, and a committed slot changes only through Revert.
+            Each provisional match becomes a confirmed match, its step owners are notified, and {SITE_NAME} can run the next snapshot. The board is read-only until
+            then: Remove Match is no longer offered, and a confirmed match changes only through Revert.
           </Typography>
           <DialogList
-            title="Committed to offer"
-            items={committed.map((pr) => `${ui.nameOf(pr.patientId)} → ${label(pr.openingId)}${consent(pr)}`)}
+            title="Provisional matches to confirm"
+            items={matched.map((pr) => `${ui.nameOf(pr.patientId)} → ${label(pr.openingId)}${pr.placedByHand ? ` · by hand, ${placeReasonLabel(pr.placedByHand.reason).toLowerCase()}` : ''}${consent(pr)}`)}
             empty="None"
           />
-          <DialogList title="Placed by hand" items={placed.map((pr) => `${ui.nameOf(pr.patientId)} → ${label(pr.openingId)} · ${placeReasonLabel(pr.placedByHand?.reason)}${consent(pr)}`)} />
           <DialogList
-            title="Dismissed"
-            items={dismissed.map((pr) => `${ui.nameOf(pr.patientId)} → ${label(pr.openingId)} · ${dismissReasonLabel(pr.dismissReason)}${pr.dismissNote ? `: ${pr.dismissNote}` : ''}`)}
+            title="Recommendations declined"
+            items={declined.map((pr) => `${ui.nameOf(pr.patientId)} → ${label(pr.openingId)} · ${dismissReasonLabel(pr.dismissReason)}${pr.dismissNote ? `: ${pr.dismissNote}` : ''}`)}
           />
-          <DialogList title="Removed from review" items={state.meeting.removals.map((r) => `${ui.nameOf(r.patientId)} · Not seeking, removed at the meeting`)} />
-          <DialogList title="Still to decide" items={toDecide.map((v) => `${ui.nameOf(v.patient.id)}: ${pending(v)}`)} empty="Nobody: every patient to decide has a decision." />
-          <Box>
-            <Typography sx={{ fontWeight: 700, fontSize: 14 }}>Open slots nobody took ({openCount})</Typography>
-            <Muted>
-              {openCount
-                ? `${openSlots.map((o) => `${label(o.opening.id)} (${o.openNow})`).join(', ')}. The next snapshot plans them again.`
-                : 'None: every open slot is held.'}
-            </Muted>
-          </Box>
-          <Muted size={13.5}>Who may press Finish meeting is not decided yet; in this demo anyone can. It is in Questions for you.</Muted>
+          <DialogList title="Leaving the review" items={state.meeting.removals.map((r) => `${ui.nameOf(r.patientId)} · Not seeking, removed at the meeting`)} />
+          <DialogList
+            title="Recommended, not matched"
+            items={notMatched.map((v) => `${ui.nameOf(v.patient.id)} → ${label(v.rec!.openingId)}${expires(v.rec!.openingId)}: stays recommended until the next snapshot`)}
+            empty="Nobody: every recommendation was matched or declined."
+          />
+          {freeCount ? (
+            <Box>
+              <Typography sx={{ fontWeight: 700, fontSize: 14 }}>Open slots nobody is recommended for ({freeCount})</Typography>
+              <Muted>{`${list(free.map((o) => `${label(o.opening.id)} (${o.unfilled})`))}. The next snapshot plans them again.`}</Muted>
+            </Box>
+          ) : null}
+          <Muted size={13.5}>
+            The plan now: {counts.matched} of {counts.total} patients matched · {counts.used} of {counts.open} open slots used. Who may confirm the matches is not decided
+            yet; in this demo anyone can. It is in Questions for you.
+          </Muted>
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>Keep the meeting open</Button>
         <Button variant="contained" onClick={onConfirm}>
-          Finish meeting
+          Confirm Matches
         </Button>
       </DialogActions>
     </Dialog>
   );
 }
 
-// ── Run snapshot after Finish meeting (SR18) ────────────────────────────
+// ── Run snapshot after Finish (SR18) ────────────────────────────────────
 
 export function RunSnapshotDialog({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) {
   const { state } = useStore();
@@ -706,8 +591,8 @@ export function RunSnapshotDialog({ onClose, onConfirm }: { onClose: () => void;
       <DialogTitle sx={{ pb: 0.5 }}>Start the next meeting from a new snapshot?</DialogTitle>
       <DialogContent>
         <Typography id="run-snapshot-text" sx={{ fontSize: 15 }}>
-          The optimizer plans every open slot again from today's queues, and a new agenda is frozen with it. The {fmtTime(m.snapshotAt)} meeting's decisions stay
-          committed. The new plan stays fixed until you finish the new meeting.
+          The optimizer plans every open slot again from today's queues, and a new list is frozen with it. The {fmtTime(m.snapshotAt)} meeting's confirmed matches
+          stay. The new plan stays fixed until you finish the new meeting.
         </Typography>
       </DialogContent>
       <DialogActions>
@@ -746,8 +631,8 @@ export function AddToReviewDialog({ open, onClose }: { open: boolean; onClose: (
       <DialogContent>
         <Stack spacing={1.5} sx={{ pt: 0.5 }}>
           <Muted>
-            The agenda was frozen at the snapshot with every seeking patient who had an open option, everyone blocked, and everyone in progress. Someone added now
-            goes at the end of their main physician's group.
+            The list was frozen at the snapshot with every seeking patient who had a slot to discuss, every alternate, and everyone in progress. Someone added now goes
+            at the end of the walk order.
           </Muted>
           <TextField
             size="small"
@@ -760,7 +645,7 @@ export function AddToReviewDialog({ open, onClose }: { open: boolean; onClose: (
             }}
           />
           {rows.length === 0 ? (
-            <Muted>Everyone who could be discussed is already on the agenda.</Muted>
+            <Muted>Everyone who could be discussed is already on the list.</Muted>
           ) : (
             rows.map((v) => (
               <Box key={v.patient.id} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
@@ -769,8 +654,7 @@ export function AddToReviewDialog({ open, onClose }: { open: boolean; onClose: (
                     {ui.nameOf(v.patient.id)} <Mono sx={{ color: 'text.secondary', fontWeight: 400 }}>{ui.mrnOf(v.patient.id)}</Mono>
                   </Box>
                   <Muted size={13.5}>
-                    {dxStage(v.patient)}
-                    {keyMarker(v.patient) ? ` · ${keyMarker(v.patient)}` : ''} · {v.possibleNow.length} possible slot{v.possibleNow.length === 1 ? '' : 's'} now
+                    {clinicalShort(v.patient)} · {v.possibleNow.length} possible slot{v.possibleNow.length === 1 ? '' : 's'} now
                   </Muted>
                 </Box>
                 <ToneChip tone={PATIENT_STATUS[v.patient.status].tone} label={PATIENT_STATUS[v.patient.status].label} size="tiny" />
@@ -806,13 +690,15 @@ export function ExportSummaryDialog({ open, onClose }: { open: boolean; onClose:
   const text = useMemo(() => {
     if (!open) return '';
     const name = ui.nameOf;
-    const label = (oid: string) => labelFor(state.trials, oid, true);
+    const label = (oid: string) => labelFor(state.trials, oid);
     const snapAt = state.snapshot.at;
     const m = state.meeting;
+    const c = planCounts(board);
     const L: string[] = [];
     L.push('Patient Slot Review · Thursday New Patient Meeting');
-    L.push(`${SITE_NAME} · ${fmtWeekday(TODAY)}, 2026 · snapshot ${fmtTime(snapAt)} by ${member(state.snapshot.by).short}`);
-    L.push(m.status === 'open' ? 'Meeting open: decisions are committed when it finishes' : `Meeting finished ${fmtWhen(m.finishedAt!)} by ${member(m.finishedBy!).short}`);
+    L.push(`${SITE_NAME} · ${fmtWeekday(TODAY)}, 2026 · slots as of ${fmtTime(snapAt)} (snapshot by ${member(state.snapshot.by).short})`);
+    L.push(m.status === 'open' ? 'Meeting open: matches are provisional until Confirm Matches' : `Meeting finished ${fmtWhen(m.finishedAt!)} by ${member(m.finishedBy!).short}: matches confirmed`);
+    L.push(`${c.confirmed ? 'Confirmed' : 'Recommended plan'}: ${c.matched} of ${c.total} patients ${c.confirmed ? 'confirmed' : 'matched'} · ${c.used} of ${c.open} open slots used`);
     L.push(`Exported ${fmtTime(now())} by ${me.short}`);
     L.push('');
 
@@ -821,59 +707,48 @@ export function ExportSummaryDialog({ open, onClose }: { open: boolean; onClose:
     if (!since.length) L.push('- Nothing yet');
     for (const p of since) {
       if (p.status === 'dismissed') {
-        L.push(`- Dismissed: ${name(p.patientId)} → ${label(p.openingId)}. ${dismissReasonLabel(p.dismissReason)}${p.dismissNote ? `: ${p.dismissNote}` : ''} (${member(p.decidedBy).short}, ${fmtWhen(p.decidedAt)})`);
+        L.push(`- Recommendation declined: ${name(p.patientId)} → ${label(p.openingId)}. ${dismissReasonLabel(p.dismissReason)}${p.dismissNote ? `: ${p.dismissNote}` : ''} (${member(p.decidedBy).short}, ${fmtWhen(p.decidedAt)})`);
       } else {
         const steps = p.steps.filter((s) => !s.doneAt && !s.auto);
         const who = steps.map((s) => `${s.label}: ${s.assignee ? member(s.assignee).short : 'unassigned'}, ${s.due ? `due ${fmtWeekday(s.due)}` : s.dueText ?? ''}`).join('; ');
-        L.push(`- ${p.placedByHand ? `Placed by hand (${placeReasonLabel(p.placedByHand.reason)})` : 'Committed to offer'}: ${name(p.patientId)} → ${label(p.openingId)}. ${who}`);
+        const verb = m.status === 'open' ? 'Provisionally matched' : 'Confirmed';
+        L.push(`- ${verb}${p.placedByHand ? ` by hand (${placeReasonLabel(p.placedByHand.reason)})` : ''}: ${name(p.patientId)} → ${label(p.openingId)}. ${who}`);
       }
     }
     for (const r of state.meeting.removals) {
-      L.push(
-        `- ${m.status === 'open' ? 'Removing at Finish' : 'Removed from review'}: ${name(r.patientId)} (Not seeking, removed at the meeting; ${member(r.by).short}, ${fmtWhen(r.at)})`,
-      );
+      L.push(`- ${m.status === 'open' ? 'Leaving the review at Finish' : 'Removed from review'}: ${name(r.patientId)} (Not seeking, removed at the meeting; ${member(r.by).short}, ${fmtWhen(r.at)})`);
     }
     L.push('');
 
-    // the agenda, in the meeting's frozen order
-    const { groups } = buildAgenda(board, { filter: 'all', query: '', stepsFor: 'everyone', nameOf: name });
-    L.push('AGENDA BY MAIN PHYSICIAN');
+    // the list, by group, in the meeting's walk order
+    const { groups } = buildPatientList(board, { query: '', stepsFor: 'everyone', nameOf: name });
+    L.push('THE LIST, BY GROUP');
     for (const g of groups) {
-      L.push(`${g.title} · ${g.items.length} patient${g.items.length === 1 ? '' : 's'} · ${g.toDecide} to decide`);
+      L.push(`${GROUP[g.key].title} (${g.items.length})`);
       for (const v of g.items) {
-        const a = v.agenda!;
-        const pid = v.patient.id;
         const fx = v.fixedPairing;
         const step = fx ? currentStep(fx) : undefined;
         const due = dueInfo(step);
         const next = step ? ` · next: ${step.label} (${step.assignee ? member(step.assignee).short : 'unassigned'}${due ? `, ${due.text}` : ''})` : '';
-        let line: string;
-        if (a.status === 'proposed') line = `To decide: proposed for ${label(v.decision!.openingId)}`;
-        else if (a.status === 'slot_free') line = `To decide: slot free in ${a.freeOpeningIds.map(label).join(', ')}`;
-        else if (a.status === 'not_queued') line = `To decide: not queued, fits ${v.possibleNow.map(label).join(', ')}`;
-        else if (a.status === 'blocked') line = `Blocked: ${v.blocked?.headline ?? ''}`;
-        else if (a.status === 'committed_now') line = `Decided, committed to offer: ${label(fx!.openingId)}${next}`;
-        else if (a.status === 'placed_now') line = `Decided, placed by hand: ${label(fx!.openingId)}${next}`;
-        else if (a.status === 'dismissed') line = `Decided, dismissed: ${v.dismissedHere.map((pr) => `${label(pr.openingId)} (${dismissReasonLabel(pr.dismissReason)})`).join(', ')}`;
-        else if (a.status === 'removing') line = 'Decided, removing at Finish';
-        else if (a.status === 'removed') line = 'Decided, removed from review';
-        else if (a.status === 'left') line = `Off the agenda: ${PATIENT_STATUS[v.patient.status].label}`;
-        else line = `In progress, ${a.status === 'committed' ? 'committed' : a.status === 'screening' ? 'screening' : 'pre-screening'}: ${label(fx!.openingId)}${next}`;
-        L.push(`  - ${name(pid)}: ${line}`);
+        const where = fx ? label(fx.openingId) : v.rec ? label(v.rec.openingId) : '';
+        const lines = v.lines.map((l) => `${l.n === 1 ? '1st' : l.n === 2 ? '2nd' : `${l.n}th`} for ${label(l.openingId)}`).join(', ');
+        const line = where ? `${where}${next}` : lines ? `alternate, ${lines}` : v.blocked?.short ?? '';
+        L.push(`  - ${name(v.patient.id)}${line ? `: ${line}` : ''}`);
       }
     }
     L.push('');
 
-    L.push('NEAR FUTURE');
-    for (const n of board.nearFuture) {
+    L.push('PAUSED OR REOPENING (what someone on the list fits or waits for)');
+    for (const n of board.nearFuture.filter((x) => x.waiting.length || x.kind === 'consent')) {
       const waiting = n.waiting.map((w) => `${name(w.patientId)} (${w.why})`).join('; ');
-      L.push(`- ${labelFor(state.trials, n.openingId)}: ${n.title}. ${n.note}.${waiting ? ` Waiting: ${waiting}` : ''}`);
+      L.push(`- ${labelFor(state.trials, n.openingId)}: ${n.title}. ${n.note}.${waiting ? ` Fits or waiting: ${waiting}` : ''}`);
     }
-    L.push('');
-    const c = board.counts;
-    L.push(
-      `Counts: ${c.decide} to decide · ${c.blocked} blocked · ${c.progress} in progress · ${c.decided} decided · ${c.openNow} slots open now · ${c.openingSoon} opening soon (dated, next 4 weeks) · ${c.onHold} on hold · ${c.heldForConsent} held for consent`,
-    );
+    const expiring = board.openings.filter((o) => o.opening.expiresOn && o.opening.state === 'open');
+    if (expiring.length) {
+      L.push('');
+      L.push('SPONSOR DEADLINES');
+      expiring.forEach((o) => L.push(`- ${label(o.opening.id)}: expires ${fmtWeekday(o.opening.expiresOn!)}. If not filled by then, the sponsor releases it to another site.`));
+    }
     return L.join('\n');
   }, [open, state, board, ui.nameOf, me, now]);
 

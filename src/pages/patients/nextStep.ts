@@ -147,12 +147,12 @@ export function nextStepFor(view: PatientView, board: Board, trials: Trial[], me
   }
 
   if (view.inReview) {
-    if (view.decision?.kind === 'proposed') {
+    if (view.rec) {
       return {
         group: 'coming_up',
         verb: "In Thursday's review",
         status: 'today',
-        sub: `Proposed slot: ${label(view.decision.openingId)}`,
+        sub: `Recommended: ${label(view.rec.openingId)}`,
         tone: 'blue',
         sortDate: TODAY,
       };
@@ -165,7 +165,7 @@ export function nextStepFor(view: PatientView, board: Board, trials: Trial[], me
         group: 'coming_up',
         verb: "In Thursday's review",
         status: 'today',
-        sub: `Blocked: ${view.blocked.label.toLowerCase()}${extra}`,
+        sub: `${view.blocked.short}${extra}`,
         tone: 'blue',
         sortDate: TODAY,
       };

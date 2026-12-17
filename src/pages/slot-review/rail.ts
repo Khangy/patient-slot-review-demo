@@ -1,100 +1,84 @@
-import { isOpeningSoon, type Board } from '@/domain/board';
-import type { DemoState, Trial } from '@/domain/types';
-import { fmtShort } from '@/domain/dates';
+import { SOON_DAYS, type Board, type OpeningView } from '@/domain/board';
+import { isFit } from '@/domain/matching';
+import { daysBetween, TODAY } from '@/domain/dates';
+import type { ToneName } from '@/components/ui';
+import { onList } from './reasons';
 
-// The trial rail (SR19): By trial's left column, in place of the agenda. Tabs did not scale past
-// a handful of trials; a site can run 20 or more. Four groups, so the room sees today's trials
-// first and the rest stays out of the way:
-// 1. On today's agenda: a proposal, or a free open slot an agenda patient fits (and any trial
-//    the snapshot proposed in or the room decided in, so a trial does not jump away once done).
-//    Undecided first, each by name.
-// 2. Open, nobody proposed.
-// 3. Opening soon: dated openings in the next 4 weeks only.
-// 4. Full / on hold (collapsed at first).
+// The slot rail (SR41): By Slot's left column, one row per cohort, most urgent first.
+// 1. Expiring within 7 days (orange): an open cohort the sponsor releases to another site if it is
+//    not filled by its date (SR42), soonest first.
+// 2. Open (blue): "Open · no deadline" when none of them has a deadline; otherwise by deadline.
+// 3. Reopens soon: on hold with a reopen date in the next 4 weeks.
+// 4. Paused by sponsor · waiting to reopen (grey): on hold with no date (or a later one), shown
+//    only when someone on this week's list fits it; the rest is one quiet count line.
+// Full cohorts (no slot open when the snapshot ran) are in that count too.
 
-export type RailGroupKey = 'agenda' | 'open' | 'soon' | 'full';
+export type RailGroupKey = 'expiring' | 'open' | 'reopens' | 'paused';
+
+export const EXPIRING_DAYS = 7;
 
 export interface RailRow {
-  trial: Trial;
-  openNow: number;
-  proposed: number;
-  free: number;
-  /** On today's agenda with something left to decide: a proposal, or a free slot an agenda patient could take */
-  undecided: boolean;
-  /** for a trial with nothing open: "Opens Dec 1", "Full", "On hold, no date" */
-  note?: string;
+  ov: OpeningView;
+  /** days until the sponsor releases the slot (expiring and open rows with a deadline) */
+  days?: number;
+  /** patients on this week's list who fit it (reopens and paused rows) */
+  fitters: string[];
 }
 
 export interface RailGroup {
   key: RailGroupKey;
   title: string;
+  tone: ToneName;
   rows: RailRow[];
 }
 
-export const RAIL_TITLE: Record<RailGroupKey, string> = {
-  agenda: "On today's agenda",
-  open: 'Open, nobody proposed',
-  soon: 'Opening soon',
-  full: 'Full / on hold',
-};
+const byName = (a: RailRow, b: RailRow) => a.ov.short.localeCompare(b.ov.short, undefined, { numeric: true });
 
-const KEYS: RailGroupKey[] = ['agenda', 'open', 'soon', 'full'];
-
-const byName = (a: RailRow, b: RailRow) => a.trial.short.localeCompare(b.trial.short, undefined, { numeric: true });
-
-export function buildRail(
-  board: Board,
-  state: Pick<DemoState, 'trials' | 'pairings' | 'snapshot' | 'meeting'>,
-  query: string,
-  keep?: string | null,
-): { groups: RailGroup[]; order: string[]; total: number } {
-  const q = query.trim().toLowerCase();
-  const agenda = board.agendaOrder.map((e) => board.patientById[e.patientId]).filter((v) => v?.agenda && !v.removing);
-  const toDecide = agenda.filter((v) => v.agenda!.bucket === 'decide');
-  const m = state.meeting;
-  const atMeeting = (at: string) => at >= m.snapshotAt && (m.status === 'open' || !m.finishedAt || at <= m.finishedAt);
-  // an agenda patient who could take a free slot: theirs from the snapshot's line, or a fit (not one the room dismissed)
-  const dismissed = (pid: string, oid: string) => board.openingById[oid]?.candidates.some((c) => c.patientId === pid && c.status === 'dismissed');
-  const takes = (oid: string, who: typeof agenda) =>
-    who.some((v) => v.agenda!.freeOpeningIds.includes(oid) || (v.possibleNow.includes(oid) && !dismissed(v.patient.id, oid)));
-
-  const rows: Record<RailGroupKey, RailRow[]> = { agenda: [], open: [], soon: [], full: [] };
-  for (const trial of state.trials) {
-    const text = `${trial.short} ${trial.title} ${trial.nct} ${trial.sponsor}`.toLowerCase();
-    if (q && !text.includes(q) && trial.id !== keep) continue;
-    const ovs = board.openings.filter((o) => o.trial.id === trial.id);
-    const oids = new Set(ovs.map((o) => o.opening.id));
-    const openNow = ovs.reduce((n, o) => n + o.openNow, 0);
-    const proposed = ovs.reduce((n, o) => n + o.proposed.length, 0);
-    const free = ovs.reduce((n, o) => n + o.unfilled, 0);
-    const freeForAgenda = ovs.some((o) => o.unfilled > 0 && takes(o.opening.id, agenda));
-    const freeToDecide = ovs.some((o) => o.unfilled > 0 && takes(o.opening.id, toDecide));
-    const touchedToday =
-      state.snapshot.proposals.some((x) => oids.has(x.openingId)) || state.pairings.some((pr) => oids.has(pr.openingId) && atMeeting(pr.decidedAt));
-    const row: RailRow = { trial, openNow, proposed, free, undecided: proposed > 0 || freeToDecide };
-
-    if (proposed > 0 || freeForAgenda || touchedToday) {
-      rows.agenda.push(row);
-    } else if (openNow > 0) {
-      rows.open.push(row);
-    } else {
-      const soon = board.nearFuture.filter((n) => oids.has(n.openingId) && isOpeningSoon(n)).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))[0];
-      if (soon?.date) {
-        rows.soon.push({ ...row, note: `Opens ${fmtShort(soon.date)}` });
-      } else {
-        const full = ovs.some((o) => o.opening.state === 'open');
-        const dates = ovs.filter((o) => o.opening.state === 'on_hold' && o.opening.opensOn).map((o) => o.opening.opensOn!).sort();
-        const onHold = ovs.some((o) => o.opening.state === 'on_hold');
-        const hold = onHold ? (dates.length ? `On hold until ${fmtShort(dates[0])}` : 'On hold, no date') : '';
-        rows.full.push({ ...row, note: [full ? 'Full' : '', hold].filter(Boolean).join(' · ') });
+export function buildRail(board: Board): { groups: RailGroup[]; order: string[]; hidden: number; expiringSlots: number } {
+  const list = onList(board);
+  const rows: Record<RailGroupKey, RailRow[]> = { expiring: [], open: [], reopens: [], paused: [] };
+  let hidden = 0;
+  for (const ov of board.openings) {
+    const o = ov.opening;
+    const fitters = list.filter((v) => isFit(v.matchById[o.id])).map((v) => v.patient.id);
+    if (o.state === 'open') {
+      if (ov.openAtSnapshot <= 0) {
+        hidden += 1;
+        continue;
       }
+      const days = o.expiresOn ? daysBetween(TODAY, o.expiresOn) : undefined;
+      if (days !== undefined && days <= EXPIRING_DAYS) rows.expiring.push({ ov, days, fitters });
+      else rows.open.push({ ov, days, fitters });
+    } else if (o.opensOn && daysBetween(TODAY, o.opensOn) <= SOON_DAYS) {
+      rows.reopens.push({ ov, fitters });
+    } else if (fitters.length) {
+      rows.paused.push({ ov, fitters });
+    } else {
+      hidden += 1;
     }
   }
-  rows.agenda.sort((a, b) => Number(b.undecided) - Number(a.undecided) || byName(a, b));
-  rows.open.sort(byName);
-  rows.soon.sort(byName);
-  rows.full.sort(byName);
-  const groups = KEYS.filter((k) => rows[k].length).map((k) => ({ key: k, title: RAIL_TITLE[k], rows: rows[k] }));
-  const order = groups.flatMap((g) => g.rows.map((r) => r.trial.id));
-  return { groups, order, total: order.length };
+  rows.expiring.sort((a, b) => (a.days ?? 0) - (b.days ?? 0) || byName(a, b));
+  rows.open.sort((a, b) => (a.days ?? 9999) - (b.days ?? 9999) || byName(a, b));
+  rows.reopens.sort((a, b) => (a.ov.opening.opensOn ?? '').localeCompare(b.ov.opening.opensOn ?? '') || byName(a, b));
+  // a paused cohort that is the only hope of someone with no slot this week comes first
+  const noSlot = (r: RailRow) => (r.fitters.some((pid) => board.patientById[pid]?.group === 'no_slot') ? 0 : 1);
+  rows.paused.sort((a, b) => noSlot(a) - noSlot(b) || byName(a, b));
+
+  const anyDeadline = rows.open.some((r) => r.days !== undefined);
+  const groups: RailGroup[] = (
+    [
+      { key: 'expiring', title: `Expiring within ${EXPIRING_DAYS} days`, tone: 'orange' },
+      { key: 'open', title: anyDeadline ? 'Open' : 'Open · no deadline', tone: 'blue' },
+      { key: 'reopens', title: 'Reopens soon', tone: 'teal' },
+      { key: 'paused', title: 'Paused by sponsor · waiting to reopen', tone: 'grey' },
+    ] as { key: RailGroupKey; title: string; tone: ToneName }[]
+  )
+    .map((g) => ({ ...g, rows: rows[g.key] }))
+    .filter((g) => g.rows.length);
+  return {
+    groups,
+    order: groups.flatMap((g) => g.rows.map((r) => r.ov.opening.id)),
+    hidden,
+    expiringSlots: rows.expiring.reduce((n, r) => n + r.ov.openAtSnapshot, 0),
+  };
 }

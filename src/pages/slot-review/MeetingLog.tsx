@@ -11,24 +11,24 @@ import { DesignNote } from '@/notes/DesignNote';
 import { useBoardUi } from './boardUi';
 import { useBoardActions } from './BoardActions';
 import { Muted } from './parts';
+import { slotWord } from './reasons';
 
-// SR15: the Meeting log replaces the decisions column's log and dismissed list. A bar at the
-// bottom, collapsed by default: what was committed, placed by hand, dismissed (with reasons),
-// removed, and the snapshot events that open and finish a meeting. The count and the summary
-// beside it count the same thing: the decisions standing at this meeting. While the meeting is
-// open, a decision's row (and a main physician set at it) offers Undo. Steps and their history
-// live in the patient detail.
+// SR43: the Meeting log is one line at the foot of the detail pane, "Meeting log (2) · Matched
+// Eleanor Hughes → Trial B · Matched Priya Nair → Trial A", the decisions standing at this
+// meeting, newest first. It expands to the full log: matches, matches by hand, declines,
+// removals, main physician changes, undone, and the snapshot events that open and finish a
+// meeting. While the meeting is open, a decision's row offers Undo.
 
-const KIND: Record<MeetingLogKind, { label: string; tone: ToneName; glyph: string }> = {
-  snapshot: { label: 'Snapshot', tone: 'teal', glyph: '◆' },
-  committed: { label: 'Committed', tone: 'green', glyph: '✓' },
-  placed: { label: 'Placed by hand', tone: 'indigo', glyph: '✓' },
-  dismissed: { label: 'Dismissed', tone: 'grey', glyph: '×' },
-  undone: { label: 'Undone', tone: 'grey', glyph: '↺' },
-  reverted: { label: 'Reverted', tone: 'red', glyph: '↺' },
-  removed: { label: 'Removed', tone: 'grey', glyph: '−' },
-  physician: { label: 'Physician', tone: 'blue', glyph: '•' },
-  finished: { label: 'Finished', tone: 'teal', glyph: '◆' },
+const KIND: Record<MeetingLogKind, { tone: ToneName; glyph: string }> = {
+  snapshot: { tone: 'teal', glyph: '◆' },
+  committed: { tone: 'amber', glyph: '✓' },
+  placed: { tone: 'amber', glyph: '✓' },
+  dismissed: { tone: 'grey', glyph: '×' },
+  undone: { tone: 'grey', glyph: '↺' },
+  reverted: { tone: 'red', glyph: '↺' },
+  removed: { tone: 'grey', glyph: '−' },
+  physician: { tone: 'blue', glyph: '•' },
+  finished: { tone: 'teal', glyph: '◆' },
 };
 
 export function MeetingLogBar() {
@@ -37,16 +37,17 @@ export function MeetingLogBar() {
   const tones = useTones();
   const [open, setOpen] = useState(false);
   const entries = state.meetingLog;
-  const s = board.sinceSnapshot;
-  const removals = s.removing + s.removed;
-  const parts = [
-    s.committed && `${s.committed} committed`,
-    s.placed && `${s.placed} placed by hand`,
-    s.dismissed && `${s.dismissed} dismissed`,
-    s.removing && `${s.removing} removing at Finish`,
-    s.removed && `${s.removed} removed`,
-  ].filter(Boolean);
-  const decisions = s.committed + s.placed + s.dismissed + removals;
+  // the decisions standing at this meeting, newest first, in a few words each
+  const snapAt = state.meeting.snapshotAt;
+  const finishedAt = state.meeting.finishedAt;
+  // (the demo clock has minute precision: within a minute, the later one in the list is newer)
+  const latest = [
+    ...state.pairings
+      .map((pr, i) => ({ pr, i }))
+      .filter(({ pr }) => pr.decidedAt >= snapAt && (!finishedAt || pr.decidedAt <= finishedAt) && !state.meeting.removals.some((r) => r.patientId === pr.patientId))
+      .map(({ pr, i }) => ({ at: pr.decidedAt, i, text: `${pr.status === 'dismissed' ? 'Declined' : 'Matched'} ${ui.nameOf(pr.patientId)} → ${slotWord(board, pr.openingId)}` })),
+    ...state.meeting.removals.map((r, i) => ({ at: r.at, i: 1000 + i, text: `Removing ${ui.nameOf(r.patientId)} at Finish` })),
+  ].sort((a, b) => (a.at === b.at ? b.i - a.i : a.at < b.at ? 1 : -1));
 
   return (
     <Box component="section" aria-label="Meeting log" sx={{ border: 1, borderColor: 'divider', borderRadius: 2, bgcolor: 'background.paper', overflow: 'hidden', flexShrink: 0 }}>
@@ -62,26 +63,28 @@ export function MeetingLogBar() {
             alignItems: 'center',
             gap: 1,
             px: 1.5,
-            py: 0.75,
-            minHeight: 44,
+            py: 0.5,
+            minHeight: 40,
             textAlign: 'left',
             fontFamily: 'inherit',
             '&:hover': { bgcolor: 'action.hover' },
             '&.Mui-focusVisible': { outline: `2px solid ${tones.teal.solid}`, outlineOffset: -2 },
           }}
         >
-          <ExpandLessIcon aria-hidden="true" sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .15s' }} />
-          <Box component="span" sx={{ fontWeight: 700, fontSize: 15 }}>
-            Meeting log ({decisions})
-          </Box>
-          <Box component="span" sx={{ fontSize: 14, color: 'text.secondary', flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {parts.length ? parts.join(' · ') : 'No decisions yet'}
+          <ExpandLessIcon aria-hidden="true" sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .15s', color: 'text.secondary' }} />
+          <Box component="span" sx={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 14.5 }}>
+            <Box component="b" sx={{ fontWeight: 700 }}>
+              Meeting log ({latest.length})
+            </Box>
+            <Box component="span" sx={{ color: 'text.secondary' }}>
+              {latest.length ? latest.map((x) => ` · ${x.text}`).join('') : ' · No decisions yet'}
+            </Box>
           </Box>
           <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: 'primary.main' }}>
             {open ? 'Hide' : 'Show'}
           </Box>
         </ButtonBase>
-        <DesignNote id="SR15" />
+        <DesignNote id="SR43" />
         <Box sx={{ width: 8 }} />
       </Box>
       <Collapse in={open} unmountOnExit>

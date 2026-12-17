@@ -32,6 +32,7 @@ export function keyMarker(p: Patient): string | undefined {
   }
   if (c.ctdna && c.resected) return `ctDNA ${c.ctdna} after resection`;
   if (c.kras === 'G12C') return 'KRAS G12C';
+  if (c.egfr === 'exon20ins') return 'EGFR exon 20 insertion';
   if (c.egfr === 'mutant') return 'EGFR mutant';
   if (c.cancer === 'NSCLC' && c.histology === 'squamous') return `Squamous${c.pdl1 !== undefined ? ` · PD-L1 ${c.pdl1}%` : ''}`;
   if (c.pdl1 !== undefined) return `PD-L1 ${c.pdl1}%`;
@@ -39,31 +40,16 @@ export function keyMarker(p: Patient): string | undefined {
   return undefined;
 }
 
-/** A patient fact as a chip in the meeting header (SR26): tumour type, stage, biomarkers, line. */
-export interface PatientTag {
-  kind: 'tumour' | 'stage' | 'biomarker' | 'line';
-  label: string;
+/** "NSCLC, Stage IVB, KRAS G12C": the diagnosis, the stage and the one marker a clinician says out loud. */
+export function clinicalShort(p: Patient): string {
+  const dx = primaryDiagnosis(p) ?? p.diagnoses[0];
+  return [dx?.short ?? p.clinical.cancer, stageLabel(p), keyMarker(p)].filter(Boolean).join(', ');
 }
 
-/**
- * The clinical summary as chips, in the order a clinician says it: "NSCLC", "Stage IVA",
- * the key biomarkers (a driver mutation or receptor status, then PD-L1), the line of therapy.
- */
-export function patientTags(p: Patient): PatientTag[] {
-  const c = p.clinical;
-  const dx = primaryDiagnosis(p) ?? p.diagnoses[0];
-  const out: PatientTag[] = [{ kind: 'tumour', label: dx?.short ?? c.cancer }, { kind: 'stage', label: stageLabel(p) }];
-  const bio: string[] = [];
-  if (c.cancer === 'Breast' && c.hr) bio.push(`HR${c.hr === 'positive' ? '+' : '−'}/${c.her2 === 'positive' ? 'HER2+' : c.her2 === 'low' ? 'HER2-low' : 'HER2-0'}`);
-  if (c.ctdna && c.resected) bio.push(`ctDNA ${c.ctdna}`);
-  if (c.kras && c.kras !== 'wild-type') bio.push(`KRAS ${c.kras}`);
-  if (c.egfr === 'mutant') bio.push('EGFR mutant');
-  if (c.alk === 'rearranged') bio.push('ALK+');
-  if (c.pdl1 !== undefined) bio.push(`PD-L1 ${c.pdl1}%`);
-  bio.forEach((label) => out.push({ kind: 'biomarker', label }));
+/** "NSCLC, Stage IVB, KRAS G12C, after platinum chemo + PD-(L)1": the detail line of the board (SR33). */
+export function clinicalLine(p: Patient): string {
   const lot = lineOfTherapy(p);
-  if (lot) out.push({ kind: 'line', label: lot });
-  return out;
+  return [clinicalShort(p), lot ? lot.charAt(0).toLowerCase() + lot.slice(1) : ''].filter(Boolean).join(', ');
 }
 
 /** "after platinum + PD-(L)1" style line of therapy summary */
@@ -71,6 +57,7 @@ export function lineOfTherapy(p: Patient): string | undefined {
   const c = p.clinical;
   if (c.firstLine) return 'Untreated for metastatic disease';
   if (c.afterPlatinumIO) return 'After platinum chemo + PD-(L)1';
+  if (c.afterPlatinum) return 'After platinum chemo';
   if (c.afterStandardCrc) return 'After FOLFOX and FOLFIRI';
   if (c.afterEndocrineCdk) return c.priorTopoAdc ? 'After CDK4/6 and a topo-I ADC' : 'After endocrine + CDK4/6';
   if (c.resected) return 'Resected, adjuvant decision';

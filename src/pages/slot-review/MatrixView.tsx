@@ -1,4 +1,4 @@
-import { Box, Button, ButtonBase, Popover, Typography } from '@mui/material';
+import { Box, Button, ButtonBase, Popover, Typography, useTheme } from '@mui/material';
 import { useMemo, useState, type ReactNode } from 'react';
 import { placeCheck, type Board, type OpeningView, type PatientView } from '@/domain/board';
 import { isFit } from '@/domain/matching';
@@ -6,17 +6,17 @@ import { ordinal } from '@/domain/names';
 import { isPendingDecision, useStore, MAX_QUEUE } from '@/state/store';
 import { useToast } from '@/components/Toast';
 import { ToneChip, useTone, useTones, type ToneName } from '@/components/ui';
-import { AGENDA_STATUS } from '@/components/statusMeta';
+import { GROUP } from '@/components/statusMeta';
 import { DesignNote } from '@/notes/DesignNote';
 import { useBoardUi } from './boardUi';
 import { useBoardActions } from './BoardActions';
-import { buildAgenda, type AgendaGroup } from './agenda';
+import { buildPatientList, type ListGroup } from './agenda';
 import { DecisionButton, Muted, Row } from './parts';
 
-// SR7 Matrix, the third view (SR20): every patient on the agenda against every open slot, one
-// cell per pairing, rows in the agenda's frozen order (by main physician). It always shows the
-// whole agenda: the agenda's Show chips and search belong to By patient. A cell opens what can be
-// done with that pairing: Commit to offer, Dismiss, Place by hand, Queue, Undo or Revert.
+// SR7 Matrix, the third view (SR20): every patient on the list against every open slot, one cell
+// per pairing, rows in the list's groups and walk order (SR34, SR44). It always shows the whole
+// list: the search belongs to By Patient. A cell opens what can be done with that pairing:
+// Provisionally Match, Decline Recommendation, Remove Match, Queue, Undo or Revert (Dec 10 words).
 
 type CellKind =
   | 'accepted'
@@ -41,59 +41,59 @@ interface Cell {
 }
 
 // SR22: the cell's exact state (its label, read out and in the popover) maps to one of six marks
-// that differ by the glyph inside, not only by color: held ✓, proposed P, next in line 1 or 2,
+// that differ by the glyph inside, not only by color: matched ✓, recommended R, alternate 1 or 2,
 // queued Q, fits + and out ×.
 type MarkKind = 'held' | 'proposed' | 'line' | 'queued' | 'fits' | 'out';
 
 const CELL: Record<CellKind, { label: string; tone: ToneName; mark: MarkKind | 'none' }> = {
-  accepted: { label: 'Committed', tone: 'green', mark: 'held' },
-  pre_screening: { label: 'Pre-screening', tone: 'purple', mark: 'held' },
+  accepted: { label: 'Matched', tone: 'amber', mark: 'held' },
+  pre_screening: { label: 'Patient accepted', tone: 'purple', mark: 'held' },
   screening: { label: 'Screening', tone: 'indigo', mark: 'held' },
-  proposed: { label: 'Proposed', tone: 'blue', mark: 'proposed' },
-  next_in_line: { label: 'Queued, next in line', tone: 'amber', mark: 'line' },
-  queued: { label: 'Queued, no slot for them here', tone: 'amber', mark: 'queued' },
-  proposed_elsewhere: { label: 'Queued, proposed elsewhere', tone: 'grey', mark: 'queued' },
-  committed_elsewhere: { label: 'Queued, committed elsewhere', tone: 'grey', mark: 'queued' },
-  queued_no_slot: { label: 'Queued, no open slot', tone: 'amber', mark: 'queued' },
+  proposed: { label: 'Recommended', tone: 'blue', mark: 'proposed' },
+  next_in_line: { label: 'Queued, alternate', tone: 'grey', mark: 'line' },
+  queued: { label: 'Queued, slot given to another patient', tone: 'grey', mark: 'queued' },
+  proposed_elsewhere: { label: 'Queued, recommended elsewhere', tone: 'grey', mark: 'queued' },
+  committed_elsewhere: { label: 'Queued, matched elsewhere', tone: 'grey', mark: 'queued' },
+  queued_no_slot: { label: 'Queued, no open slot', tone: 'grey', mark: 'queued' },
   not_eligible: { label: 'Queued, not eligible', tone: 'red', mark: 'out' },
-  dismissed: { label: 'Dismissed', tone: 'grey', mark: 'out' },
+  dismissed: { label: 'Recommendation declined', tone: 'grey', mark: 'out' },
   fits: { label: 'Fits, not queued', tone: 'teal', mark: 'fits' },
   fits_no_slot: { label: 'Fits, no open slot', tone: 'teal', mark: 'fits' },
   none: { label: 'Not a fit', tone: 'grey', mark: 'none' },
 };
 
 const LEGEND: { mark: MarkKind; label: string; tone: ToneName }[] = [
-  { mark: 'held', label: 'Holds the slot (committed, pre-screening, screening)', tone: 'green' },
-  { mark: 'proposed', label: 'Proposed', tone: 'blue' },
-  { mark: 'line', label: 'Next in line (place)', tone: 'amber' },
-  { mark: 'queued', label: 'Queued, no slot for them here', tone: 'amber' },
+  { mark: 'held', label: 'Matched (provisional, confirmed, accepted, screening)', tone: 'amber' },
+  { mark: 'proposed', label: 'Recommended', tone: 'blue' },
+  { mark: 'line', label: 'Alternate (rank)', tone: 'grey' },
+  { mark: 'queued', label: 'Queued, no slot for them here', tone: 'grey' },
   { mark: 'fits', label: 'Fits, not queued', tone: 'teal' },
-  { mark: 'out', label: 'Dismissed or not eligible', tone: 'grey' },
+  { mark: 'out', label: 'Declined or not eligible', tone: 'grey' },
 ];
 
 function cellOf(pv: PatientView, ov: OpeningView): Cell {
   const oid = ov.opening.id;
   const fx = pv.fixedPairing;
   if (fx?.openingId === oid) return { kind: fx.status as 'accepted' | 'pre_screening' | 'screening' };
-  const d = pv.decision;
-  if (d?.kind === 'proposed' && d.openingId === oid) return { kind: 'proposed' };
+  if (pv.rec?.openingId === oid) return { kind: 'proposed' };
   const cand = ov.candidates.find((c) => c.patientId === pv.patient.id);
   if (cand) {
     if (cand.status === 'dismissed') return { kind: 'dismissed' };
     if (cand.status === 'not_eligible') return { kind: 'not_eligible' };
     if (cand.status === 'proposed_elsewhere' || cand.status === 'committed_elsewhere') return { kind: cand.status };
-    if (!ov.openNow) return { kind: 'queued_no_slot' };
+    if (!ov.openAtSnapshot) return { kind: 'queued_no_slot' };
     if (cand.status === 'next_in_line') return { kind: 'next_in_line', inLine: cand.inLine };
     return { kind: 'queued' };
   }
-  if (isFit(pv.matchById[oid])) return { kind: ov.openNow ? 'fits' : 'fits_no_slot' };
+  if (isFit(pv.matchById[oid])) return { kind: ov.openAtSnapshot ? 'fits' : 'fits_no_slot' };
   return { kind: 'none' };
 }
 
-const GLYPH: Record<MarkKind, string> = { held: '✓', proposed: 'P', line: '1', queued: 'Q', fits: '+', out: '×' };
+const GLYPH: Record<MarkKind, string> = { held: '✓', proposed: 'R', line: '1', queued: 'Q', fits: '+', out: '×' };
 
 function Mark({ mark, tone, inLine }: { mark: MarkKind | 'none'; tone: ToneName; inLine?: number }) {
   const tones = useTones();
+  const theme = useTheme();
   const t = tones[tone];
   if (mark === 'none') return null;
   const solid = mark === 'held' || mark === 'proposed';
@@ -112,7 +112,7 @@ function Mark({ mark, tone, inLine }: { mark: MarkKind | 'none'; tone: ToneName;
         fontWeight: 700,
         border: `1.5px ${mark === 'fits' ? 'dashed' : 'solid'} ${t.solid}`,
         bgcolor: solid ? t.solid : 'transparent',
-        color: solid ? '#fff' : t.fg,
+        color: solid ? (theme.palette.mode === 'dark' ? '#0F172A' : '#fff') : t.fg,
         lineHeight: 1,
       }}
     >
@@ -129,24 +129,27 @@ function CellMark({ cell }: { cell: Cell }) {
 function describe(board: Board, pv: PatientView, ov: OpeningView, cell: Cell): string {
   switch (cell.kind) {
     case 'proposed':
-      return 'Proposed by the snapshot: of every plan, the one that seats the most patients.';
-    case 'accepted':
-      return pv.fixedPairing?.placedByHand ? 'Placed by hand at the meeting.' : 'Committed to offer at the meeting.';
+      return 'Recommended by the snapshot: of every plan, the one that matches the most patients.';
+    case 'accepted': {
+      const fx = pv.fixedPairing;
+      const word = fx && board.isPending(fx) ? 'Provisionally matched' : 'Confirmed';
+      return fx?.placedByHand ? `${word}, by hand at the meeting.` : `${word} at the meeting.`;
+    }
     case 'pre_screening':
-      return 'In pre-screening for this slot.';
+      return 'Patient accepted: in pre-screening for this slot.';
     case 'screening':
       return 'In screening for this slot.';
     case 'next_in_line':
       return ov.unfilled
-        ? `Queued for Optimized Match. ${ov.unfilled === 1 ? 'A slot here is' : `${ov.unfilled} slots here are`} free, nobody proposed; ${cell.inLine === 1 ? 'first' : ordinal(cell.inLine ?? 1)} in line for it.`
-        : `Queued for Optimized Match. Every open slot here is proposed; ${cell.inLine === 1 ? 'first' : ordinal(cell.inLine ?? 1)} in line if an offer here falls through.`;
+        ? `Queued for Optimized Match. ${ov.unfilled === 1 ? 'A slot here is' : `${ov.unfilled} slots here are`} free; ${ordinal(cell.inLine ?? 1)} alternate for it.`
+        : `Queued for Optimized Match. Every open slot here went to another patient; ${ordinal(cell.inLine ?? 1)} alternate if a recommendation here falls through.`;
     case 'queued':
       return ov.unfilled
-        ? `Queued for Optimized Match. ${ov.unfilled === 1 ? 'A slot here is' : `${ov.unfilled} slots here are`} free, nobody proposed, and others are ahead in line; placing them here overrides the plan.`
-        : 'Queued for Optimized Match. Every open slot here is proposed to others, and the plan already seats as many patients as it can; ties go to whoever entered the pool first.';
+        ? `Queued for Optimized Match. ${ov.unfilled === 1 ? 'A slot here is' : `${ov.unfilled} slots here are`} free, and others are ahead as alternates; matching them here overrides the plan.`
+        : 'Queued for Optimized Match. Every open slot here went to another patient, and the plan already matches as many patients as it can; ties go to whoever entered the pool first.';
     case 'proposed_elsewhere':
     case 'committed_elsewhere':
-      return `Queued for Optimized Match, but ${cell.kind === 'proposed_elsewhere' ? 'proposed' : 'committed'} for ${board.openingById[pv.decision?.openingId ?? pv.fixedPairing?.openingId ?? '']?.short ?? 'another slot'}.`;
+      return `Queued for Optimized Match, but ${cell.kind === 'proposed_elsewhere' ? 'recommended' : 'matched'} for ${board.openingById[pv.rec?.openingId ?? pv.fixedPairing?.openingId ?? '']?.short ?? 'another slot'}.`;
     case 'queued_no_slot':
       return 'Queued for Optimized Match; no slot is open here right now.';
     case 'not_eligible':
@@ -156,10 +159,10 @@ function describe(board: Board, pv: PatientView, ov: OpeningView, cell: Cell): s
       return cell.kind === 'not_eligible' ? `Queued for Optimized Match, not eligible on the last match. ${why}.` : `${why}.`;
     }
     case 'dismissed':
-      return 'Dismissed by the team at this meeting.';
+      return 'Recommendation declined by the team at this meeting.';
     case 'fits':
       return ov.unfilled
-        ? 'Fits, and a slot here is free, but it is not on their queue: placing them here overrides the plan.'
+        ? 'Fits, and a slot here is free, but it is not on their queue: matching them here overrides the plan.'
         : 'Fits and a slot is open, but this slot is not on their queue.';
     case 'fits_no_slot':
       return 'Fits, but no slot is open here right now.';
@@ -169,7 +172,7 @@ function describe(board: Board, pv: PatientView, ov: OpeningView, cell: Cell): s
 export function MatrixView() {
   const { board } = useStore();
   const ui = useBoardUi();
-  const { groups } = useMemo(() => buildAgenda(board, { filter: 'all', query: '', stepsFor: 'everyone', nameOf: ui.nameOf }), [board, ui.nameOf]);
+  const { groups } = useMemo(() => buildPatientList(board, { query: '', stepsFor: 'everyone', nameOf: ui.nameOf }), [board, ui.nameOf]);
   const [open, setOpen] = useState<{ pid: string; oid: string; anchor: HTMLElement } | null>(null);
   const cols = board.openings.filter((o) => o.opening.state === 'open');
 
@@ -188,7 +191,7 @@ export function MatrixView() {
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, flex: 1, minHeight: 0 }}>
       <Row sx={{ px: 0.25, gap: 1.5 }}>
         <Typography component="h2" sx={{ fontSize: 17, fontWeight: 700 }}>
-          Matrix: the agenda by open slot
+          Matrix: the list by open slot
         </Typography>
         <DesignNote id="SR7" />
         <Legend />
@@ -227,7 +230,7 @@ export function MatrixView() {
                     <Box sx={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.25, textAlign: 'center' }} title={ov.full}>
                       {own}
                     </Box>
-                    <Box sx={{ fontSize: 12.5, color: ov.openNow ? 'text.secondary' : 'text.disabled', mt: 0.25, textAlign: 'center', fontWeight: 400 }}>{ov.openNow} open</Box>
+                    <Box sx={{ fontSize: 12.5, color: ov.openAtSnapshot ? 'text.secondary' : 'text.disabled', mt: 0.25, textAlign: 'center', fontWeight: 400 }}>{ov.openAtSnapshot} open</Box>
                   </Box>
                 );
               })}
@@ -245,11 +248,10 @@ export function MatrixView() {
   );
 }
 
-function GroupRows({ group: g, cols, onCell }: { group: AgendaGroup; cols: OpeningView[]; onCell: (pid: string, oid: string, anchor: HTMLElement) => void }) {
+function GroupRows({ group: g, cols, onCell }: { group: ListGroup; cols: OpeningView[]; onCell: (pid: string, oid: string, anchor: HTMLElement) => void }) {
   const ui = useBoardUi();
   const teal = useTone('teal');
-  const amber = useTone('amber');
-  const none = !g.physicianId;
+  const tone = useTone(g.tone);
   return (
     <>
       <tr>
@@ -257,16 +259,15 @@ function GroupRows({ group: g, cols, onCell }: { group: AgendaGroup; cols: Openi
           component="th"
           colSpan={cols.length + 1}
           scope="colgroup"
-          sx={{ position: 'sticky', left: 0, textAlign: 'left', px: 1.5, pt: 1.25, pb: 0.5, fontSize: 13, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: none ? amber.fg : 'text.secondary', bgcolor: none ? amber.bg : undefined, borderBottom: 1, borderColor: 'divider' }}
+          sx={{ position: 'sticky', left: 0, textAlign: 'left', px: 1.5, pt: 1.25, pb: 0.5, fontSize: 13, fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', color: g.tone === 'grey' ? 'text.secondary' : tone.fg, borderBottom: 1, borderColor: 'divider' }}
         >
-          {g.title} · {g.items.length} patient{g.items.length === 1 ? '' : 's'}
-          {g.toDecide ? ` · ${g.toDecide} to decide` : ''}
+          {g.title} ({g.items.length})
         </Box>
       </tr>
       {g.items.map((pv) => {
         const p = pv.patient;
         const rowOn = ui.patientId === p.id;
-        const status = AGENDA_STATUS[pv.agenda!.status];
+        const status = { label: GROUP[pv.group!].chip, tone: GROUP[pv.group!].tone };
         return (
           <Box component="tr" key={p.id} sx={{ '&:hover td, &:hover th': { bgcolor: 'action.hover' } }}>
             <Box
@@ -276,7 +277,7 @@ function GroupRows({ group: g, cols, onCell }: { group: AgendaGroup; cols: Openi
             >
               <ButtonBase
                 onClick={() => ui.selectPatient(p.id)}
-                title={`Open ${ui.nameOf(p.id)} By patient`}
+                title={`Open ${ui.nameOf(p.id)} By Patient`}
                 sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', gap: 1, px: 1.5, py: 0.75, fontFamily: 'inherit', textAlign: 'left' }}
               >
                 <Box sx={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 600, fontSize: 14 }}>{ui.nameOf(p.id)}</Box>
@@ -336,19 +337,19 @@ function CellPopover({ pid, oid, anchor, onClose }: { pid: string; oid: string; 
   };
 
   const buttons: ReactNode[] = [];
-  if (cell.kind === 'proposed') {
+  if (check.ok && check.kind === 'accept') {
     buttons.push(
-      <DecisionButton key="commit" size="small" variant="contained" onClick={run(() => act.commit({ patientId: pid, openingId: oid }))}>
-        Commit to offer…
+      <DecisionButton key="match" size="small" variant="contained" color="warning" onClick={run(() => act.match({ patientId: pid, openingId: oid }))}>
+        Provisionally Match
       </DecisionButton>,
-      <DecisionButton key="dis" size="small" variant="outlined" color="inherit" onClick={run(() => act.dismiss({ patientId: pid, openingId: oid }))}>
-        Dismiss…
+      <DecisionButton key="dis" size="small" variant="outlined" color="inherit" onClick={run(() => act.decline({ patientId: pid, openingId: oid }))}>
+        Decline Recommendation…
       </DecisionButton>,
     );
   } else if (check.ok) {
     buttons.push(
-      <DecisionButton key="place" size="small" variant="outlined" onClick={run(() => act.tryPlace(pid, oid))}>
-        {check.kind === 'accept' ? 'Commit to offer…' : 'Place by hand…'}
+      <DecisionButton key="place" size="small" variant="outlined" color="warning" onClick={run(() => act.tryPlace(pid, oid))}>
+        Provisionally Match…
       </DecisionButton>,
     );
   }
@@ -357,7 +358,7 @@ function CellPopover({ pid, oid, anchor, onClose }: { pid: string; oid: string; 
     const pending = isPendingDecision(state, fx);
     buttons.push(
       <Button key="back" size="small" variant="outlined" color="inherit" onClick={run(() => (pending ? act.undo(fx) : act.revert(fx)))}>
-        {pending ? 'Undo' : 'Revert…'}
+        {pending ? 'Remove Match' : 'Revert…'}
       </Button>,
     );
   }
@@ -371,7 +372,7 @@ function CellPopover({ pid, oid, anchor, onClose }: { pid: string; oid: string; 
   if (dismissedPairing) {
     buttons.push(
       <DecisionButton key="undo" size="small" onClick={run(() => act.undo(dismissedPairing))}>
-        Undo dismiss
+        Undo decline
       </DecisionButton>,
     );
   }
@@ -390,7 +391,9 @@ function CellPopover({ pid, oid, anchor, onClose }: { pid: string; oid: string; 
       </Box>
       <Row>
         <ToneChip tone={CELL[cell.kind].tone} label={CELL[cell.kind].label} size="tiny" />
-        <Muted size={13.5}>{ov.openNow} open here</Muted>
+        <Muted size={13.5}>
+          Slots: {ov.openAtSnapshot} of {ov.opening.slotsTotal} open
+        </Muted>
       </Row>
       <Box sx={{ fontSize: 14, lineHeight: 1.5 }}>{describe(board, pv, ov, cell)}</Box>
       {buttons.length ? <Row>{buttons}</Row> : null}
@@ -398,8 +401,8 @@ function CellPopover({ pid, oid, anchor, onClose }: { pid: string; oid: string; 
         <Button size="small" color="inherit" onClick={run(() => ui.selectPatient(pid))} sx={{ px: 0.5, minWidth: 0 }}>
           Open the patient
         </Button>
-        <Button size="small" color="inherit" onClick={run(() => ui.openTrial(ov.trial.id, oid))} sx={{ px: 0.5, minWidth: 0 }}>
-          Open the slot by trial
+        <Button size="small" color="inherit" onClick={run(() => ui.openSlot(oid))} sx={{ px: 0.5, minWidth: 0 }}>
+          Open the slot By Slot
         </Button>
       </Row>
     </Popover>

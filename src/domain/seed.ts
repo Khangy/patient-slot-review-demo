@@ -17,7 +17,7 @@ import type {
 } from './types';
 
 // Test data only. Every patient, trial, sponsor and team member here is invented; the NCT
-// numbers are placeholders (NCT99…). The demo day is Thursday Nov 12, 2026 (see dates.ts).
+// numbers are placeholders (NCT99…). The demo day is Thursday Dec 10, 2026 (see dates.ts).
 
 export const TEAM: TeamMember[] = [
   { id: 'u-patel', name: 'Dr. Anika Patel', short: 'Dr. Patel', initials: 'AP', role: 'PI', roleLabel: 'Physician · PI', color: '#B54708' },
@@ -30,18 +30,24 @@ export const SITE_NAME = 'Demo Cancer Center';
 
 // ── Trials ──────────────────────────────────────────────────────────────
 
-// Three trials, three cohorts each. Only Cohort 1 is open, with 1 slot; the rest are on hold.
-// Trial C is the only one that needs a KRAS G12C mutation.
+// Four trials. Cohort 1 of Trials A, B and C is open with one slot left (the others are held by
+// patients outside this meeting); everything else is on hold. An opening on hold with no date is
+// "Paused by sponsor". Trial C is the only one that needs KRAS G12C, and Trial D Cohort 2 the
+// only one for an EGFR exon 20 insertion.
+// Two open cohorts have a sponsor deadline (SR42): the sponsor releases the slot to another site
+// if it is not filled by then. Trial C Cohort 1 by Mon Dec 14, Trial A Cohort 1 by Thu Dec 17
+// (the boss's mockup said Fri Dec 18, 8 days, under "within 7 days": moved a day to keep the rule).
 
-const cohort = (trialId: string, n: number, population: string, open = false): Opening => ({
+const cohort = (trialId: string, n: number, population: string, o: Partial<Opening> = {}): Opening => ({
   id: `${trialId.slice(2)}-${n}`,
   trialId,
   path: [`Cohort ${n}`],
   population,
-  slotsTotal: open ? 1 : 3,
+  slotsTotal: 3,
   externalHolds: [],
-  state: open ? 'open' : 'on_hold',
+  state: 'on_hold',
   criteriaEntered: true,
+  ...o,
 });
 
 const TRIALS: Trial[] = [
@@ -57,8 +63,16 @@ const TRIALS: Trial[] = [
       'Cohort 1 enrolls any NSCLC after chemo-immunotherapy, Cohort 2 NSCLC with PD-L1 ≥50% after chemo-immunotherapy, Cohort 3 first-line NSCLC.',
     pi: 'u-patel',
     openings: [
-      cohort('t-a', 1, 'NSCLC after platinum chemo and a PD-(L)1 inhibitor', true),
-      cohort('t-a', 2, 'NSCLC with PD-L1 ≥50% after platinum chemo and a PD-(L)1 inhibitor'),
+      cohort('t-a', 1, 'NSCLC after platinum chemo and a PD-(L)1 inhibitor', {
+        state: 'open',
+        slotsTotal: 3,
+        expiresOn: '2026-12-17',
+        externalHolds: [
+          { label: 'Enrolled Nov 5', kind: 'enrolled' },
+          { label: 'In screening since Dec 1', kind: 'screening' },
+        ],
+      }),
+      cohort('t-a', 2, 'NSCLC with PD-L1 ≥50% after platinum chemo and a PD-(L)1 inhibitor', { slotsTotal: 3 }),
       cohort('t-a', 3, 'NSCLC, first line'),
     ],
   },
@@ -74,7 +88,11 @@ const TRIALS: Trial[] = [
       'Cohort 1 enrolls non-squamous NSCLC without EGFR or ALK alterations after chemo-immunotherapy, Cohort 2 squamous NSCLC after chemo-immunotherapy, Cohort 3 first-line non-squamous NSCLC.',
     pi: 'u-brennan',
     openings: [
-      cohort('t-b', 1, 'Non-squamous NSCLC after chemo-immunotherapy, no EGFR or ALK alteration', true),
+      cohort('t-b', 1, 'Non-squamous NSCLC after chemo-immunotherapy, no EGFR or ALK alteration', {
+        state: 'open',
+        slotsTotal: 2,
+        externalHolds: [{ label: 'Enrolled Oct 22', kind: 'enrolled' }],
+      }),
       cohort('t-b', 2, 'Squamous NSCLC after chemo-immunotherapy'),
       cohort('t-b', 3, 'Non-squamous NSCLC, first line, no EGFR or ALK alteration'),
     ],
@@ -84,16 +102,37 @@ const TRIALS: Trial[] = [
     short: 'Trial C',
     nct: 'NCT99000003',
     title: 'Trial C: an oral KRAS G12C inhibitor in advanced KRAS G12C solid tumors',
-    phase: 'Phase 1/2',
+    phase: 'Phase 1',
     design: 'Open-label · three cohorts',
     sponsor: 'Sponsor C',
     summary:
-      'Cohort 1 enrolls KRAS G12C NSCLC after chemo-immunotherapy, Cohort 2 first-line KRAS G12C NSCLC with pembrolizumab, Cohort 3 any KRAS G12C solid tumor after standard therapy.',
+      'Cohort 1 enrolls KRAS G12C NSCLC after chemo-immunotherapy, Cohort 2 first-line KRAS G12C NSCLC with pembrolizumab, Cohort 3 other KRAS G12C solid tumors (not NSCLC) after standard therapy.',
     pi: 'u-patel',
     openings: [
-      cohort('t-c', 1, 'KRAS G12C NSCLC after platinum chemo and a PD-(L)1 inhibitor', true),
+      cohort('t-c', 1, 'KRAS G12C NSCLC after platinum chemo and a PD-(L)1 inhibitor', {
+        state: 'open',
+        slotsTotal: 2,
+        expiresOn: '2026-12-14',
+        externalHolds: [{ label: 'Enrolled Nov 19', kind: 'enrolled' }],
+      }),
       cohort('t-c', 2, 'KRAS G12C NSCLC, first line, with pembrolizumab (PD-L1 ≥1%)'),
-      cohort('t-c', 3, 'Any KRAS G12C solid tumor after standard therapy'),
+      cohort('t-c', 3, 'KRAS G12C solid tumors other than NSCLC, after standard therapy'),
+    ],
+  },
+  {
+    id: 't-d',
+    short: 'Trial D',
+    nct: 'NCT99000004',
+    title: 'Trial D: an investigational EGFR inhibitor in EGFR-mutant NSCLC',
+    phase: 'Phase 2',
+    design: 'Open-label · two cohorts by EGFR mutation',
+    sponsor: 'Sponsor D',
+    summary:
+      'Cohort 1 enrolls first-line NSCLC with a common EGFR mutation (exon 19 deletion or L858R), Cohort 2 NSCLC with an EGFR exon 20 insertion after platinum chemo. Both are paused by the sponsor.',
+    pi: 'u-brennan',
+    openings: [
+      cohort('t-d', 1, 'NSCLC with an exon 19 deletion or L858R, first line'),
+      cohort('t-d', 2, 'NSCLC with an EGFR exon 20 insertion, after platinum chemo', { slotsTotal: 2 }),
     ],
   },
 ];
@@ -161,13 +200,13 @@ function patient(i: PatientInput): Patient {
     statusSince: i.statusSince ?? i.referredOn,
     clinical: i.clinical,
     matchBasis: i.matchBasis,
-    matchesCheckedOn: i.matchesCheckedOn ?? '2026-11-11',
+    matchesCheckedOn: i.matchesCheckedOn ?? '2026-12-09',
     recordChangedOn: i.recordChangedOn,
     recordChange: i.recordChange,
     diagnoses: i.dx.map((d, n) => ({ ...d, id: `${i.id}-dx-${n}` })),
     biomarkers: i.biomarkers ?? [],
     priorTherapies: i.prior ?? [],
-    labs: i.labs ?? labs(i.id, i.sex, '2026-11-03'),
+    labs: i.labs ?? labs(i.id, i.sex, '2026-12-01'),
     mainPhysicianId: i.mainPhysicianId,
     followers: i.followers,
     queue: i.queue ?? [],
@@ -200,71 +239,98 @@ const lungMarkers = (date: string, kras: string, pdl1: number, opts: { alk?: str
 
 // ── Patients ────────────────────────────────────────────────────────────
 
-// Three NSCLC patients after chemo-immunotherapy. Only Bell has a mutation (KRAS G12C), so
-// only he fits Trial C. He is also queued for Trials A and B, which Nair and Hughes each need:
-// - The plan seats all three: Bell in C, Nair in A, Hughes in B.
-// - Placing Bell in A instead leaves Nair without a slot; placing him in B leaves Hughes.
-//
-// Two more for the meeting agenda (Nov 24 round), neither changes that plan:
-// - Chen is queued for Trials A and B but entered the pool last, so the plan has no slot for her:
-//   blocked, first in line for both if an offer falls through.
-// - Ortiz is a new referral with no main physician and nothing queued; he fits A and B.
+// Six NSCLC patients on Thursday's list. Every slot this week needs platinum chemo and a
+// PD-(L)1 inhibitor before; only Bell has KRAS G12C, so only he fits Trial C. The plan (the
+// app's optimizer: seat the most patients, ties to whoever entered the pool first):
+// - Bell → Trial C Cohort 1 (the only one who fits it), Nair → Trial A Cohort 1 (in the pool
+//   longest), Hughes → Trial B Cohort 1 (next longest who still needs a slot). 3 of 3 slots used.
+// - Chen and Ortiz are queued for Trials A and B too but entered the pool later: 1st and 2nd
+//   alternate for both.
+// - Moving Bell to Trial A or B leaves Trial C empty and Nair or Hughes unmatched.
+// - Nair is queued for Trial A only and Hughes for Trial B only, though each fits the other's
+//   slot: a swap keeps the plan at 3 of 6. (With Hughes queued for Trial A too, the app's
+//   backfill re-solve moves her into Trial A when Nair's offer falls through, so Trial A would
+//   list no alternate, and Ortiz never: Chen and Ortiz are 1st and 2nd alternate for both only
+//   this way.)
+// - Kim (EGFR exon 20 insertion, no immunotherapy) fits only Trial D Cohort 2, paused by the
+//   sponsor: Dr. Patel added him to the review by hand. Ortiz (PD-L1 70%) is the only one who
+//   fits Trial A Cohort 2, also paused.
+// Queue dates are the 2026 dates of the Nov 12 seed plus 28 days (same weekdays).
+
+const fit = { ecog: 1, organFunction: 'adequate' as const };
 
 const PATIENTS: Patient[] = [
   patient({
-    id: 'p-nair', mrn: 'LP-0041', last: 'Nair', first: 'Priya', sex: 'F', dob: '1969-10-12', referredOn: '2026-09-29', statusSince: '2026-10-01',
-    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 30, afterPlatinumIO: true },
+    id: 'p-nair', mrn: 'LP-0041', last: 'Nair', first: 'Priya', sex: 'F', dob: '1969-10-12', referredOn: '2026-10-27', statusSince: '2026-10-29',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 30, afterPlatinumIO: true, afterPlatinum: true, ...fit },
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.31', onset: '2025-06-10', stagings: [stg('s1', '2025-06-24', 'cT3', 'cN1', 'cM1a', 'IVA')] }],
     biomarkers: lungMarkers('2025-07-01', 'Not detected', 30),
-    prior: [chemoIO('2025-07-08', '2026-09-15')],
+    prior: [chemoIO('2025-07-08', '2026-10-13')],
     mainPhysicianId: 'u-patel',
     followers: ['u-patel'],
-    queue: [q('a-1', '2026-10-01')],
+    queue: [q('a-1', '2026-10-29')],
   }),
   patient({
-    id: 'p-bell', mrn: 'LP-0042', last: 'Bell', first: 'Marcus', sex: 'M', dob: '1956-03-19', referredOn: '2026-10-12', statusSince: '2026-10-14',
-    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVB', kras: 'G12C', egfr: 'wild-type', alk: 'negative', pdl1: 60, afterPlatinumIO: true },
+    id: 'p-bell', mrn: 'LP-0042', last: 'Bell', first: 'Marcus', sex: 'M', dob: '1956-03-19', referredOn: '2026-11-09', statusSince: '2026-11-11',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVB', kras: 'G12C', egfr: 'wild-type', alk: 'negative', pdl1: 40, afterPlatinumIO: true, afterPlatinum: true, ...fit },
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.12', onset: '2025-09-22', stagings: [stg('s1', '2025-10-06', 'cT2b', 'cN2', 'cM1c', 'IVB')] }],
-    biomarkers: lungMarkers('2025-10-14', 'G12C detected', 60, { krasActionable: true }),
-    prior: [chemoIO('2025-10-20', '2026-09-24', 'Carboplatin + paclitaxel + pembrolizumab')],
+    biomarkers: lungMarkers('2025-10-14', 'G12C detected', 40, { krasActionable: true }),
+    prior: [chemoIO('2025-10-20', '2026-10-22', 'Carboplatin + paclitaxel + pembrolizumab')],
     mainPhysicianId: 'u-patel',
     followers: ['u-patel'],
-    queue: [q('a-1', '2026-10-14'), q('b-1', '2026-10-14'), q('c-1', '2026-10-14')],
+    queue: [q('a-1', '2026-11-11'), q('b-1', '2026-11-11'), q('c-1', '2026-11-11')],
   }),
   patient({
-    id: 'p-hughes', mrn: 'LP-0043', last: 'Hughes', first: 'Eleanor', sex: 'F', dob: '1964-11-19', referredOn: '2026-10-20', statusSince: '2026-10-21',
-    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 5, afterPlatinumIO: true },
+    id: 'p-hughes', mrn: 'LP-0043', last: 'Hughes', first: 'Eleanor', sex: 'F', dob: '1964-11-19', referredOn: '2026-11-17', statusSince: '2026-11-18',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 5, afterPlatinumIO: true, afterPlatinum: true, ...fit },
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.11', onset: '2025-10-01', stagings: [stg('s1', '2025-10-15', 'cT2a', 'cN1', 'cM1a', 'IVA')] }],
     biomarkers: lungMarkers('2025-10-22', 'Not detected', 5),
-    prior: [chemoIO('2025-10-29', '2026-10-10')],
+    prior: [chemoIO('2025-10-29', '2026-11-07')],
     mainPhysicianId: 'u-brennan',
     followers: ['u-brennan'],
-    queue: [q('b-1', '2026-10-21', 'u-brennan')],
+    queue: [q('b-1', '2026-11-18', 'u-brennan')],
   }),
   patient({
-    id: 'p-chen', mrn: 'LP-0044', last: 'Chen', first: 'Lillian', sex: 'F', dob: '1961-04-07', referredOn: '2026-10-30', statusSince: '2026-11-02',
-    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'G12D', egfr: 'wild-type', alk: 'negative', pdl1: 20, afterPlatinumIO: true },
+    id: 'p-chen', mrn: 'LP-0044', last: 'Chen', first: 'Lillian', sex: 'F', dob: '1961-04-07', referredOn: '2026-11-27', statusSince: '2026-11-30',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'G12D', egfr: 'wild-type', alk: 'negative', pdl1: 20, afterPlatinumIO: true, afterPlatinum: true, ...fit },
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.32', onset: '2025-08-18', stagings: [stg('s1', '2025-09-02', 'cT3', 'cN2', 'cM1b', 'IVA')] }],
     biomarkers: lungMarkers('2025-09-10', 'G12D detected', 20),
-    prior: [chemoIO('2025-09-16', '2026-10-21')],
+    prior: [chemoIO('2025-09-16', '2026-11-18')],
     mainPhysicianId: 'u-brennan',
     followers: ['u-brennan'],
-    queue: [q('a-1', '2026-11-02', 'u-brennan'), q('b-1', '2026-11-02', 'u-brennan')],
+    queue: [q('a-1', '2026-11-30', 'u-brennan'), q('b-1', '2026-11-30', 'u-brennan')],
   }),
   patient({
-    id: 'p-ortiz', mrn: 'LP-0045', last: 'Ortiz', first: 'Daniel', sex: 'M', dob: '1972-08-30', referredOn: '2026-11-09', statusSince: '2026-11-10',
-    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 70, afterPlatinumIO: true },
+    id: 'p-ortiz', mrn: 'LP-0045', last: 'Ortiz', first: 'Daniel', sex: 'M', dob: '1972-08-30', referredOn: '2026-12-07', statusSince: '2026-12-08',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVA', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 70, afterPlatinumIO: true, afterPlatinum: true, ...fit },
     dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.12', onset: '2025-11-03', stagings: [stg('s1', '2025-11-17', 'cT2b', 'cN1', 'cM1a', 'IVA')] }],
     biomarkers: lungMarkers('2025-11-20', 'Not detected', 70),
-    prior: [chemoIO('2025-12-01', '2026-10-27')],
+    prior: [chemoIO('2025-12-01', '2026-11-24')],
     mainPhysicianId: null,
     followers: [],
+    queue: [q('a-1', '2026-12-08', 'u-maya'), q('b-1', '2026-12-08', 'u-maya')],
+  }),
+  patient({
+    id: 'p-kim', mrn: 'LP-0046', last: 'Kim', first: 'Robert', sex: 'M', dob: '1959-06-14', referredOn: '2026-11-23', statusSince: '2026-11-24',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVB', kras: 'wild-type', egfr: 'exon20ins', alk: 'negative', pdl1: 10, afterPlatinum: true, ...fit },
+    dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.92', onset: '2026-03-10', stagings: [stg('s1', '2026-03-24', 'cT3', 'cN2', 'cM1c', 'IVB')] }],
+    biomarkers: [
+      { name: 'KRAS', result: 'Not detected', date: '2026-04-01' },
+      { name: 'EGFR', result: 'Exon 20 insertion (A767_V769dup)', actionable: true, date: '2026-04-01' },
+      { name: 'ALK', result: 'Not detected', date: '2026-04-01' },
+      { name: 'PD-L1 (22C3)', result: 'TPS 10%', date: '2026-04-01' },
+    ],
+    prior: [{ regimen: 'Carboplatin + pemetrexed', setting: '1st line, metastatic', start: '2026-04-06', end: '2026-11-16', outcome: 'Progression' }],
+    mainPhysicianId: 'u-patel',
+    followers: ['u-patel'],
+    watches: [{ id: 'w-kim-d2', trialId: 't-d', openingId: 'd-2', reason: 'slot', since: '2026-11-24', reviewEveryDays: 30, nextReview: '2026-12-24' }],
+    addedToReviewBy: 'u-patel',
   }),
 ];
 
 // ── Pairings already in flight before this meeting ─────────────────────
 
-// None: every slot is still waiting on Thursday's meeting.
+// None: every open slot is still waiting on Thursday's meeting.
 const PAIRINGS: Pairing[] = [];
 
 // ── Activity history (Patient › Activity History) ───────────────────────
@@ -283,7 +349,7 @@ function seedActivity(patients: Patient[], trials: Trial[]): ActivityEntry[] {
   const openingName = (id: string) => {
     for (const t of trials) {
       const o = t.openings.find((x) => x.id === id);
-      if (o) return [t.short, ...o.path].join(' › ');
+      if (o) return [t.short, ...o.path].join(' · ');
     }
     return id;
   };
@@ -297,6 +363,7 @@ function seedActivity(patients: Patient[], trials: Trial[]): ActivityEntry[] {
       out.push(act(p.id, `${p.statusSince}T10:00`, 'STATUS SET', `${label}${reason}`, p.followers[0]));
     }
     p.queue.forEach((e) => out.push(act(p.id, `${e.queuedOn}T10:30`, 'QUEUED', `${openingName(e.openingId)} for Optimized Match`, e.queuedBy)));
+    if (p.addedToReviewBy) out.push(act(p.id, '2026-12-09T16:00', 'ADDED TO REVIEW', "Thursday's Patient Slot Review", p.addedToReviewBy));
     p.watches.forEach((w) => {
       const what = w.reason === 'slot' ? 'waiting for a slot' : `waiting for status change to ${w.waitFor}`;
       const where = w.openingId ? openingName(w.openingId) : `${trials.find((t) => t.id === w.trialId)?.short} (any opening)`;
@@ -307,7 +374,8 @@ function seedActivity(patients: Patient[], trials: Trial[]): ActivityEntry[] {
 }
 
 // v10 (Nov 24 second round): the meeting records its frozen agenda and pending removals.
-export const STATE_VERSION = 10;
+// v11 (Dec 10, the boss's mockups): Trial D, Kim, expiry dates, the walk order without physician groups.
+export const STATE_VERSION = 11;
 
 /** A fresh demo state. The meeting snapshot and log are filled in by the store (they need the allocator). */
 export function freshState(): Omit<DemoState, 'snapshot' | 'meeting' | 'meetingLog'> {

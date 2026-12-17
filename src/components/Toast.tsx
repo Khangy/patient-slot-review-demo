@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 interface ToastOptions {
   actionLabel?: string;
   onAction?: () => void;
-  /** ms; default 6000 */
+  /** ms; default 6000, or 10000 with an action (Undo needs time to reach) */
   duration?: number;
 }
 
@@ -21,14 +21,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <Snackbar
         key={toast?.key}
         open={!!toast}
-        autoHideDuration={toast?.options?.duration ?? 6000}
+        autoHideDuration={toast?.options?.duration ?? (toast?.options?.actionLabel ? 10000 : 6000)}
         onClose={(_, reason) => reason !== 'clickaway' && setToast(null)}
         message={toast?.message}
-        // Top centre, just under the app bar: at the bottom it covered the step buttons of the
-        // meeting board's detail pane (SR21).
-        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+        // Bottom centre, wide and low, so it lies on the board's meeting log bar, which only
+        // repeats the toast while it shows. Earlier spots each hid something: narrow at the bottom
+        // centre it rose over the detail pane's step buttons (SR21), at the top it covered the
+        // plan band's counts (SR33), and at the bottom left the end of the patient list (Dec 17).
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
         // Under dialogs (MUI modal 1300), so a dialog opened right after a toast is not covered.
-        sx={{ top: { xs: 'calc(var(--appbar-h, 56px) + 8px)', sm: 'calc(var(--appbar-h, 60px) + 8px)' }, zIndex: 1250 }}
+        sx={{ zIndex: 1250, bottom: { sm: 14 }, maxWidth: { sm: 680 } }}
         action={
           toast?.options?.actionLabel ? (
             <Button

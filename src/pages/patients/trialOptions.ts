@@ -110,11 +110,12 @@ export function reviewStatusFor(
   const fx = view.fixedPairing;
   if (fx && fx.openingId === openingId) {
     if (fx.status === 'screening') return { text: 'Screening', tone: 'indigo' };
-    return fx.status === 'accepted' ? { text: 'Committed to offer at the meeting', tone: 'green' } : { text: 'Pre-screening', tone: 'purple' };
+    if (fx.status === 'accepted') return board.isPending(fx) ? { text: 'Provisionally matched at the meeting', tone: 'amber' } : { text: 'Confirmed at the meeting', tone: 'green' };
+    return { text: 'Pre-screening', tone: 'purple' };
   }
   const dismissed = pairings.find((pr) => pr.patientId === p.id && pr.openingId === openingId && pr.status === 'dismissed');
-  if (dismissed) return { text: `Dismissed: ${dismissReasonLabel(dismissed.dismissReason).toLowerCase()}`, tone: 'grey' };
-  if (view.decision?.kind === 'proposed' && view.decision.openingId === openingId) return { text: "Proposed slot in Thursday's review", tone: 'blue' };
+  if (dismissed) return { text: `Recommendation declined: ${dismissReasonLabel(dismissed.dismissReason).toLowerCase()}`, tone: 'grey' };
+  if (view.rec?.openingId === openingId) return { text: "Recommended in Thursday's review", tone: 'blue' };
   const ov = board.openingById[openingId];
   if (!ov) return undefined;
   if (ov.opening.state === 'on_hold') return { text: 'Opening on hold', tone: 'amber' };
@@ -125,13 +126,13 @@ export function reviewStatusFor(
       return { text: 'Not eligible now', tone: 'red' };
     case 'proposed_elsewhere':
     case 'committed_elsewhere':
-      return { text: c.status === 'committed_elsewhere' ? 'Committed to another of their slots' : 'Proposed for another of their slots', tone: 'grey' };
+      return { text: c.status === 'committed_elsewhere' ? 'Matched to another of their slots' : 'Recommended for another of their slots', tone: 'grey' };
     case 'next_in_line':
     case 'queued':
-      if (ov.openNow === 0) return { text: 'No open slot here', tone: 'red' };
+      if (ov.openAtSnapshot === 0) return { text: 'No open slot here', tone: 'red' };
       return c.status === 'next_in_line'
-        ? { text: `Next in line${c.inLine && c.inLine > 1 ? ` (${c.inLine})` : ''}: every open slot is proposed`, tone: 'amber' }
-        : { text: 'Every open slot is proposed to others', tone: 'amber' };
+        ? { text: `${c.inLine === 2 ? '2nd' : c.inLine === 3 ? '3rd' : c.inLine && c.inLine > 3 ? `${c.inLine}th` : '1st'} alternate: the slot went to another patient`, tone: 'grey' }
+        : { text: 'The slot went to another patient', tone: 'grey' };
     default:
       return undefined;
   }

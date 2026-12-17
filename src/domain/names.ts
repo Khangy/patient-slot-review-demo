@@ -3,7 +3,7 @@ import { TEAM } from './seed';
 
 // ── People ──────────────────────────────────────────────────────────────
 
-/** "Okafor, Samuel" — the app's list format */
+/** "Okafor, Samuel", the app's list format */
 export const lastFirst = (p: Patient) => `${p.last}, ${p.first}`;
 /** "Samuel Okafor" */
 export const firstLast = (p: Patient) => `${p.first} ${p.last}`;
@@ -24,12 +24,15 @@ export function listMrn(p: Patient, showPii: boolean, revealed = false) {
   return showPii || revealed ? p.mrn : maskedMrn(p);
 }
 
-/** Meeting board names (A9). 'masked' follows the Profile switch like the Patients list. */
+/**
+ * Meeting board names (A9): "Priya Nair", first name first, so the reason sentences read as
+ * spoken (SR37). 'masked' follows the Profile switch like the Patients list.
+ */
 export function boardName(p: Patient, mode: BoardNames, showPii: boolean, revealed = false): string {
-  if (revealed) return lastFirst(p);
+  if (revealed) return firstLast(p);
   if (mode === 'meeting') return meetingName(p);
-  if (mode === 'masked') return showPii ? lastFirst(p) : maskedName(p);
-  return lastFirst(p);
+  if (mode === 'masked') return showPii ? firstLast(p) : maskedName(p);
+  return firstLast(p);
 }
 export function boardMrn(p: Patient, mode: BoardNames, showPii: boolean, revealed = false): string {
   if (revealed || mode === 'full') return p.mrn;
@@ -49,19 +52,19 @@ export function findOpening(trials: Trial[], openingId: string): { trial: Trial;
   return undefined;
 }
 
-/** "SPX-201 › Arm A2" — trial short name and the opening's own name */
+/** "Trial A · Cohort 1": trial short name and the opening's own name (the mockups' form, Dec 10) */
 export function openingShort(trial: Trial, opening: Opening): string {
-  return opening.path.length ? `${trial.short} › ${opening.path[opening.path.length - 1]}` : trial.short;
+  return opening.path.length ? `${trial.short} · ${opening.path[opening.path.length - 1]}` : trial.short;
 }
 
-/** "SPX-201 › Part 2 › Cohort A › Arm A2" */
+/** "SPX-201 · Part 2 · Cohort A · Arm A2" */
 export function openingFull(trial: Trial, opening: Opening): string {
-  return [trial.short, ...opening.path].join(' › ');
+  return [trial.short, ...opening.path].join(' · ');
 }
 
 /** The opening's own name, or "Whole trial" */
 export function openingOwnName(opening: Opening): string {
-  return opening.path.length ? opening.path.join(' › ') : 'Whole trial';
+  return opening.path.length ? opening.path.join(' · ') : 'Whole trial';
 }
 
 export function labelFor(trials: Trial[], openingId: string, full = false): string {

@@ -3,10 +3,11 @@ import type { ReactNode } from 'react';
 import type { UserId } from '@/domain/types';
 import { member, labelFor, findOpening } from '@/domain/names';
 import { useStore } from '@/state/store';
+import { colors, darkColors } from '@/theme/tokens';
 
 // ── Tones: one set of status colors that holds in light and dark ────────
 
-export type ToneName = 'teal' | 'green' | 'amber' | 'red' | 'blue' | 'purple' | 'indigo' | 'grey';
+export type ToneName = 'teal' | 'green' | 'amber' | 'orange' | 'red' | 'blue' | 'purple' | 'indigo' | 'grey';
 export interface Tone {
   fg: string;
   bg: string;
@@ -18,6 +19,7 @@ const LIGHT: Record<ToneName, Tone> = {
   teal: { fg: '#0F766E', bg: '#E6F4F2', border: '#5EB8AE', solid: '#0D9488' },
   green: { fg: '#047857', bg: '#E3F6EE', border: '#6CC9A1', solid: '#059669' },
   amber: { fg: '#9A4A06', bg: '#FEF3C7', border: '#F0B54A', solid: '#D97706' },
+  orange: { fg: colors.orangeDark, bg: colors.orangeLight, border: colors.orangeBorder, solid: colors.orange },
   red: { fg: '#B91C1C', bg: '#FEE2E2', border: '#F19A9A', solid: '#DC2626' },
   blue: { fg: '#035C8C', bg: '#E0F2FE', border: '#7CC4EC', solid: '#0284C7' },
   purple: { fg: '#6D28D9', bg: '#F1EAFE', border: '#BFA3F5', solid: '#7C3AED' },
@@ -29,6 +31,7 @@ const DARK: Record<ToneName, Tone> = {
   teal: { fg: '#5EEAD4', bg: 'rgba(20,184,166,0.18)', border: 'rgba(94,234,212,0.45)', solid: '#14B8A6' },
   green: { fg: '#6EE7B7', bg: 'rgba(52,211,153,0.18)', border: 'rgba(110,231,183,0.45)', solid: '#34D399' },
   amber: { fg: '#FCD34D', bg: 'rgba(245,158,11,0.18)', border: 'rgba(252,211,77,0.45)', solid: '#F59E0B' },
+  orange: { fg: darkColors.orangeText, bg: darkColors.orangeBg, border: darkColors.orangeBorder, solid: darkColors.orange },
   red: { fg: '#FCA5A5', bg: 'rgba(239,68,68,0.18)', border: 'rgba(252,165,165,0.45)', solid: '#EF4444' },
   blue: { fg: '#7DD3FC', bg: 'rgba(56,189,248,0.18)', border: 'rgba(125,211,252,0.45)', solid: '#38BDF8' },
   purple: { fg: '#C4B5FD', bg: 'rgba(139,92,246,0.2)', border: 'rgba(196,181,253,0.45)', solid: '#A78BFA' },

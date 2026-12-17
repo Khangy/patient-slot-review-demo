@@ -24,7 +24,8 @@ export interface Clinical {
   histology?: 'adenocarcinoma' | 'squamous' | 'ductal' | 'serous';
   stage?: string; // AJCC stage group: 'IVA', 'IIIC', 'IIA'. Undefined = not staged yet
   kras?: 'G12C' | 'G12V' | 'G12D' | 'wild-type';
-  egfr?: 'mutant' | 'wild-type';
+  /** mutant: a common sensitizing mutation (exon 19 deletion, L858R); exon20ins: an exon 20 insertion */
+  egfr?: 'mutant' | 'exon20ins' | 'wild-type';
   alk?: 'rearranged' | 'negative';
   pdl1?: number; // TPS %
   hr?: 'positive' | 'negative';
@@ -36,6 +37,12 @@ export interface Clinical {
   firstLine?: boolean;
   /** Progressed after platinum chemotherapy and a PD-(L)1 inhibitor */
   afterPlatinumIO?: boolean;
+  /** Progressed after platinum chemotherapy (with or without a PD-(L)1 inhibitor) */
+  afterPlatinum?: boolean;
+  /** ECOG performance status, 0 to 4 */
+  ecog?: number;
+  /** the screening labs the trials read (blood counts, kidney and liver) */
+  organFunction?: 'adequate' | 'impaired';
   /** Breast: progressed after endocrine therapy plus a CDK4/6 inhibitor */
   afterEndocrineCdk?: boolean;
   /** Prior topoisomerase-I ADC (trastuzumab deruxtecan, sacituzumab govitecan) */
@@ -180,7 +187,9 @@ export interface Opening {
   slotsTotal: number; // site allocation for this opening
   externalHolds: ExternalHold[]; // patients outside the demo who hold slots
   state: 'open' | 'on_hold';
-  opensOn?: string; // on hold with a date
+  opensOn?: string; // on hold with a date; on hold with none reads "Paused by sponsor"
+  /** the sponsor releases the slot to another site if it is not filled by this date (SR42) */
+  expiresOn?: string;
   criteriaEntered: boolean; // full eligibility criteria entered (board 14)
 }
 
@@ -207,7 +216,7 @@ export type StepKind =
   | 'prescreening_opens'
   | 'review_results';
 
-/** A pairing that holds a slot: committed to offer, then pre-screening, then screening. */
+/** A pairing that holds a slot: provisionally matched (then confirmed at Finish), then pre-screening, then screening. */
 export type HeldStatus = 'accepted' | 'pre_screening' | 'screening';
 
 export interface Step {
@@ -239,47 +248,58 @@ export interface TrailEntry {
 
 export type DismissReason = 'patient_declined' | 'not_a_fit' | 'wrong_timing' | 'other';
 
-/** Why a patient was placed by hand, an override of the snapshot's plan. */
+/** Why a patient was matched by hand, an override of the snapshot's plan. */
 export type PlaceReason = 'clinical_urgency' | 'patient_preference' | 'pi_decision' | 'other';
+
+/**
+ * A match by hand that moved other patients (SR39): what Remove Match puts back. Recorded on the
+ * pairing of the patient the room moved.
+ */
+export interface PairingSwap {
+  /** pairings it replaced: the patient's own earlier provisional match, and the displaced patient's */
+  replaced: Pairing[];
+  /** pairings it created: the displaced patient's provisional match in the slot this patient left */
+  created: string[];
+  /** recommendations it moved: the displaced patient is recommended for this slot instead */
+  moved: { patientId: string; openingId: string }[];
+}
 
 export interface Pairing {
   id: string;
   patientId: string;
   openingId: string;
-  /** 'accepted' reads "Committed" on screen (Commit to offer) */
+  /** 'accepted' reads "Provisionally matched" while the meeting is open, "Confirmed" after Finish; 'dismissed' is a declined recommendation */
   status: HeldStatus | 'dismissed';
   decidedAt: string;
   decidedBy: UserId;
   dismissReason?: DismissReason;
   dismissNote?: string;
-  /** committed: the slot returns if consent is not reached by this date */
+  /** matched: the slot returns if consent is not reached by this date */
   holdUntil?: string;
-  /** set when the team placed the patient by hand instead of committing a proposal */
+  /** set when the team matched the patient by hand instead of taking a recommendation */
   placedByHand?: { reason: PlaceReason; note?: string };
+  /** a match by hand that moved others: how to put them back */
+  swap?: PairingSwap;
   steps: Step[];
   trail: TrailEntry[];
 }
 
 /**
  * Run snapshot: the optimizer's plan, frozen for the meeting (SR13). The board reads its
- * proposals and its next in line; decisions at the meeting only take pairings out of it.
+ * recommendations (proposals) and its alternates (next in line); decisions at the meeting only
+ * take pairings out of it, or move them by hand (SR39).
  */
 export interface Snapshot {
   at: string; // ISO datetime
   by: UserId;
   proposals: { patientId: string; openingId: string }[];
-  /** per opening: who takes a slot if an offer falls through, first in line first (the app's backfill) */
+  /** per opening: the alternates, who takes a slot if a recommendation falls through, 1st alternate first (the app's backfill) */
   nextInLine: Record<string, string[]>;
 }
 
-/**
- * One patient on the agenda as the snapshot froze it (SR16). `group` is the main physician the
- * patient was listed under: a physician assigned during the meeting shows on the row, and the
- * patient regroups at the next snapshot.
- */
+/** One patient on the list as the snapshot froze it: the walk order (SR16, SR44). */
 export interface AgendaEntry {
   patientId: string;
-  group: UserId | null;
 }
 
 /** Remove from review, pending until Finish meeting (SR14). */
@@ -295,7 +315,7 @@ export interface Meeting {
   snapshotAt: string;
   finishedAt?: string;
   finishedBy?: UserId;
-  /** the agenda's membership and walking order, frozen when the meeting opened (SR16) */
+  /** the list's membership and walk order, frozen when the meeting opened (SR16, SR44) */
   agenda: AgendaEntry[];
   /** removals decided at this meeting; applied (Not seeking) when it finishes */
   removals: PendingRemoval[];

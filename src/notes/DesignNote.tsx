@@ -68,7 +68,7 @@ export function DesignNote({ id }: { id: string }) {
             ))}
           </Stack>
           <Typography variant="caption" color="text.secondary">
-            {note.area} · board {id} on the "Patient Pages Before and After" canvas
+            {note.area.startsWith("The boss's") ? `${note.area} · ${id}` : `${note.area} · board ${id} on the "Patient Pages Before and After" canvas`}
           </Typography>
           <Box>
             <Typography sx={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: 'warning.dark' }}>BEFORE</Typography>

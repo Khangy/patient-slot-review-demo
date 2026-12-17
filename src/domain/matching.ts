@@ -7,8 +7,9 @@ import type { CancerType, Clinical, Patient, Trial, Opening } from './types';
 export type CheckOutcome = 'met' | 'not_met' | 'unknown';
 
 /**
- * What a criterion is about, for the rationale chips (SR26): tumour type and biomarkers get a
- * category color; stage, line of therapy and the rest are neutral.
+ * What a criterion is about. Tumour type and biomarker criteria are a cohort's key criteria: the
+ * By Slot header lists them, and the reason sentences name the one that sets the cohort apart
+ * (SR37). Stage, line of therapy and the rest are not.
  */
 export type CriterionKind = 'tumour' | 'biomarker' | 'stage' | 'line' | 'other';
 
@@ -19,9 +20,9 @@ export interface CheckResult {
   outcome: CheckOutcome;
   isStage?: boolean;
   kind: CriterionKind;
-  /** the chip label: "KRAS G12C", "EGFR/ALK neg", "Stage IV" */
+  /** the short label: "KRAS G12C", "EGFR/ALK neg", "Stage IV" */
   short: string;
-  /** a "no X" criterion: shown outlined, never filled as a target */
+  /** a "no X" criterion: never the cohort's distinguishing criterion */
   exclusion?: boolean;
 }
 
@@ -44,8 +45,6 @@ interface Criterion {
   kind: CriterionKind;
   short: string;
   exclusion?: boolean;
-  /** any solid tumor: covers every cancer type, so a trial with it is about solid tumors */
-  broad?: boolean;
   isStage?: boolean;
   check: (c: Clinical) => { outcome: CheckOutcome; has: string };
 }
@@ -82,7 +81,6 @@ const anySolidTumor: Criterion = {
   wants: 'Advanced solid tumor',
   kind: 'tumour',
   short: 'Any solid tumor',
-  broad: true,
   check: (c) => yes(diagnosisLabel(c)),
 };
 
@@ -141,12 +139,37 @@ const noEgfrAlk: Criterion = {
   exclusion: true,
   check: (c) => {
     if (c.egfr === 'mutant') return no('EGFR mutant');
+    if (c.egfr === 'exon20ins') return no('EGFR exon 20 insertion');
     if (c.alk === 'rearranged') return no('ALK rearranged');
     if (!c.egfr || !c.alk) {
       const missing = [!c.egfr && 'EGFR', !c.alk && 'ALK'].filter(Boolean).join(' and ');
       return unknown(`${missing} result not in the record`);
     }
     return yes('EGFR wild-type, ALK negative');
+  },
+};
+
+const egfrCommon: Criterion = {
+  label: 'EGFR',
+  wants: 'Exon 19 deletion or L858R',
+  kind: 'biomarker',
+  short: 'EGFR ex19del / L858R',
+  check: (c) => {
+    if (!c.egfr) return unknown('not tested');
+    if (c.egfr === 'mutant') return yes('common EGFR mutation');
+    return no(c.egfr === 'exon20ins' ? 'exon 20 insertion' : 'wild-type');
+  },
+};
+
+const egfrExon20: Criterion = {
+  label: 'EGFR',
+  wants: 'Exon 20 insertion',
+  kind: 'biomarker',
+  short: 'EGFR exon 20 insertion',
+  check: (c) => {
+    if (!c.egfr) return unknown('not tested');
+    if (c.egfr === 'exon20ins') return yes('exon 20 insertion');
+    return no(c.egfr === 'mutant' ? 'common EGFR mutation, not exon 20' : 'wild-type');
   },
 };
 
@@ -175,6 +198,42 @@ const afterPlatinumIO: Criterion = {
     c.afterPlatinumIO
       ? yes('progressed after platinum + PD-(L)1')
       : no(c.firstLine ? 'no treatment for metastatic disease yet' : 'not after platinum + PD-(L)1'),
+};
+
+const afterPlatinum: Criterion = {
+  label: 'Prior therapy',
+  wants: 'After platinum chemo',
+  kind: 'line',
+  short: 'After platinum chemo',
+  check: (c) =>
+    c.afterPlatinum || c.afterPlatinumIO ? yes('progressed after platinum chemo') : no(c.firstLine ? 'no treatment for metastatic disease yet' : 'no platinum chemo yet'),
+};
+
+const ecogOk: Criterion = {
+  label: 'Performance status',
+  wants: 'ECOG 0-1',
+  kind: 'other',
+  short: 'ECOG 0-1',
+  check: (c) => (c.ecog === undefined ? unknown('not recorded') : c.ecog <= 1 ? yes(`ECOG ${c.ecog}`) : no(`ECOG ${c.ecog}`)),
+};
+
+const organOk: Criterion = {
+  label: 'Organ function',
+  wants: 'Adequate blood counts, kidney and liver function',
+  kind: 'other',
+  short: 'Organ function',
+  check: (c) => (!c.organFunction ? unknown('screening labs not in the record') : c.organFunction === 'adequate' ? yes('labs within range') : no('labs out of range')),
+};
+
+/** Every lung cohort in this seed also asks for these two (the "6 key criteria" of the boss's mockup). */
+const general = [ecogOk, organOk];
+
+const solidNotNsclc: Criterion = {
+  label: 'Diagnosis',
+  wants: 'Advanced solid tumor other than NSCLC',
+  kind: 'tumour',
+  short: 'Solid tumor, not NSCLC',
+  check: (c) => (c.cancer !== 'NSCLC' ? yes(diagnosisLabel(c)) : no(diagnosisLabel(c))),
 };
 
 const afterStandardCrc: Criterion = {
@@ -259,15 +318,17 @@ const resectedCtdna: Criterion = {
 // ── Criteria per opening ────────────────────────────────────────────────
 
 export const CRITERIA: Record<string, Criterion[]> = {
-  'a-1': [cancerIn(['NSCLC']), stageIn(['IV']), afterPlatinumIO],
-  'a-2': [cancerIn(['NSCLC']), stageIn(['IV']), pdl1AtLeast(50), afterPlatinumIO],
-  'a-3': [cancerIn(['NSCLC']), stageIn(['IV']), firstLine],
-  'b-1': [cancerIn(['NSCLC']), stageIn(['IV']), histologyIs('non-squamous'), noEgfrAlk, afterPlatinumIO],
-  'b-2': [cancerIn(['NSCLC']), stageIn(['IV']), histologyIs('squamous'), afterPlatinumIO],
-  'b-3': [cancerIn(['NSCLC']), stageIn(['IV']), histologyIs('non-squamous'), noEgfrAlk, firstLine],
-  'c-1': [cancerIn(['NSCLC']), stageIn(['IV']), krasG12C, afterPlatinumIO],
-  'c-2': [cancerIn(['NSCLC']), stageIn(['IV']), krasG12C, firstLine, pdl1AtLeast(1)],
-  'c-3': [anySolidTumor, stageIn(['IV']), krasG12C, afterStandardTherapy],
+  'a-1': [cancerIn(['NSCLC']), stageIn(['IV']), afterPlatinumIO, ...general],
+  'a-2': [cancerIn(['NSCLC']), stageIn(['IV']), pdl1AtLeast(50), afterPlatinumIO, ...general],
+  'a-3': [cancerIn(['NSCLC']), stageIn(['IV']), firstLine, ...general],
+  'b-1': [cancerIn(['NSCLC']), stageIn(['IV']), histologyIs('non-squamous'), noEgfrAlk, afterPlatinumIO, ...general],
+  'b-2': [cancerIn(['NSCLC']), stageIn(['IV']), histologyIs('squamous'), afterPlatinumIO, ...general],
+  'b-3': [cancerIn(['NSCLC']), stageIn(['IV']), histologyIs('non-squamous'), noEgfrAlk, firstLine, ...general],
+  'c-1': [cancerIn(['NSCLC']), stageIn(['IV']), krasG12C, afterPlatinumIO, ...general],
+  'c-2': [cancerIn(['NSCLC']), stageIn(['IV']), krasG12C, firstLine, pdl1AtLeast(1), ...general],
+  'c-3': [solidNotNsclc, stageIn(['IV']), krasG12C, afterStandardTherapy, ...general],
+  'd-1': [cancerIn(['NSCLC']), stageIn(['IV']), egfrCommon, firstLine, ...general],
+  'd-2': [cancerIn(['NSCLC']), stageIn(['IV']), egfrExon20, afterPlatinum, ...general],
   // earlier seeds' openings (SLV-417, SOLVE-Lung 3, SPX-201, ctDNA-Guided Adjuvant Colon)
   'slv-dl3': [anySolidTumor, stageIn(['IV']), krasG12C, afterStandardTherapy],
   'slv-a': [cancerIn(['NSCLC']), stageIn(['IV']), krasG12C, afterPlatinumIO],
@@ -320,48 +381,20 @@ export function matchPatient(p: Patient, trials: Trial[]): Match[] {
 
 export const isFit = (m?: Match) => m?.result === 'eligible' || m?.result === 'pending_review';
 
-// ── Rationale chips (SR26) ──────────────────────────────────────────────
+// ── Key criteria (SR37) ─────────────────────────────────────────────────
 
-/** A criterion as a chip, with no patient: what a cohort or a trial is about. */
-export interface CriterionTag {
-  kind: CriterionKind;
-  short: string;
-  /** the criterion in full, for the tooltip */
-  wants: string;
-  exclusion?: boolean;
-  broad?: boolean;
-}
+const isKey = (c: Criterion) => c.kind === 'tumour' || c.kind === 'biomarker';
 
-/** Tumour type and biomarker criteria get a category color; the rest stay neutral. */
-export const isCategory = (kind: CriterionKind) => kind === 'tumour' || kind === 'biomarker';
-
-/** The chip labels of diagnosis criteria (cancer types), as opposed to histology. */
-const DIAGNOSIS_SHORTS = new Set(
-  Object.values(CRITERIA)
-    .flat()
-    .filter((c) => c.label === 'Diagnosis')
-    .map((c) => c.short),
-);
-
-/** A cohort's tumour type and biomarker chips, in criteria order. */
-export function openingTags(openingId: string): CriterionTag[] {
-  return (CRITERIA[openingId] ?? [])
-    .filter((c) => isCategory(c.kind))
-    .map((c) => ({ kind: c.kind, short: c.short, wants: c.wants, exclusion: c.exclusion, broad: c.broad }));
+/** A cohort's key criteria, the tumour type and biomarker ones, in criteria order: "NSCLC, KRAS G12C". */
+export function keyCriteria(openingId: string): string[] {
+  return (CRITERIA[openingId] ?? []).filter(isKey).map((c) => c.short);
 }
 
 /**
- * A trial's chips, derived from its cohorts: the tumour type and biomarker chips every cohort
- * shares. When the cohorts differ on tumour type, "Any solid tumor" covers them if one cohort
- * takes any solid tumor; otherwise each cancer type is listed once.
+ * The one criterion that sets a cohort apart, for the reason sentences: its biomarker (not an
+ * exclusion such as "EGFR/ALK neg") when it has one, "KRAS G12C"; else its tumour type, "NSCLC".
  */
-export function trialTags(trial: Trial): CriterionTag[] {
-  const per = trial.openings.map((o) => openingTags(o.id));
-  if (!per.length) return [];
-  const shared = per[0].filter((t) => per.every((list) => list.some((x) => x.short === t.short)));
-  if (shared.some((t) => t.kind === 'tumour')) return shared;
-  const diagnoses = per.flat().filter((t) => t.kind === 'tumour' && (t.broad || DIAGNOSIS_SHORTS.has(t.short)));
-  const broad = diagnoses.find((t) => t.broad);
-  const tumour = broad ? [broad] : diagnoses.filter((t, i) => diagnoses.findIndex((x) => x.short === t.short) === i);
-  return [...tumour, ...shared];
+export function keyCriterion(openingId: string): string {
+  const list = CRITERIA[openingId] ?? [];
+  return list.find((c) => c.kind === 'biomarker' && !c.exclusion)?.short ?? list.find((c) => c.label === 'Diagnosis')?.short ?? 'its criteria';
 }
