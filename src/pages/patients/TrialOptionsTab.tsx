@@ -115,7 +115,8 @@ export function TrialOptionsTab({ view }: { view: PatientView }) {
 
   const doQueue = (openingId: string) => {
     const r = actions.queue(p.id, openingId);
-    toast(r.message);
+    const noCriteria = r.ok && board.openingById[openingId]?.opening.criteriaEntered === false;
+    toast(noCriteria ? `${r.message} Confirm the full criteria once they are entered.` : r.message);
   };
 
   /** Where a watch could be queued now: its opening, or any opening of the trial that fits with an open slot. */
@@ -582,7 +583,8 @@ function DetailPane({ row, view, onWatch, onQueue }: { row: OptionRow; view: Pat
           {!opening.criteriaEntered ? (
             <Box sx={{ mt: 1.5, p: 1.25, borderRadius: 1.5, bgcolor: 'action.hover', display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
               <Typography variant="body2" color="text.secondary">
-                Full eligibility criteria are not entered for this trial yet.
+                Full eligibility criteria are not entered for this trial yet. These checks are enough to queue; confirm the
+                criteria once they are entered.
               </Typography>
               <Link component="button" variant="body2" onClick={() => toast('Trial pages are not part of this demo.')}>
                 View trial

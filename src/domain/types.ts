@@ -13,6 +13,12 @@ export interface TeamMember {
   color: string; // avatar background
   /** Organization admin or owner: may set the main physician, and may set back a removed patient who has none (SR12, SR14). Nobody in the demo team has it. */
   orgRole?: 'admin' | 'owner';
+  /**
+   * The Run Patient Slot Review permission (Dec 18 answer, SR46): a designated person, the PI or
+   * whoever chairs, runs the meeting. Only they may Run snapshot, match, decline, remove and
+   * Finish Meeting; everyone else sees the board read-only.
+   */
+  runsReview?: boolean;
 }
 
 // ── Clinical facts the matcher reads ─────────────────────────────────────
@@ -174,9 +180,6 @@ export interface Patient {
 export interface ExternalHold {
   label: string; // "Enrolled Sep 2" | "Ibarra, R. in screening"
   kind: 'enrolled' | 'screening';
-  /** a slot that may come back on this date (screen fail window) */
-  mayReturnOn?: string;
-  returnNote?: string;
 }
 
 export interface Opening {
@@ -211,21 +214,25 @@ export interface Trial {
 
 export type StepKind =
   | 'accepted'
-  | 'consent_call'
   | 'prescreen_labs'
   | 'prescreening_opens'
-  | 'review_results';
+  | 'review_results'
+  /** before screening, not before pre-screening (Dec 18 answer, SR3); within 1 week of the match */
+  | 'consent_visit';
 
-/** A pairing that holds a slot: provisionally matched (then confirmed at Finish), then pre-screening, then screening. */
+/**
+ * A pairing that holds a slot: provisionally matched (then confirmed at Finish), then
+ * pre-screening (no consent needed yet), then screening once the patient consents (Patient Accepted).
+ */
 export type HeldStatus = 'accepted' | 'pre_screening' | 'screening';
 
 export interface Step {
   id: string;
   kind: StepKind;
-  label: string; // "Consent call"
+  label: string; // "Consent visit"
   assignee?: UserId;
   due?: string; // ISO date
-  dueText?: string; // "after consent" | "automatic"
+  dueText?: string; // "after pre-screening" | "automatic"
   doneAt?: string; // ISO datetime
   doneBy?: UserId;
   auto?: boolean;
@@ -233,8 +240,6 @@ export interface Step {
   undo?: {
     holdUntil?: string;
     status?: HeldStatus;
-    /** the step it added (labs done adds the results review) */
-    addedStepId?: string;
     /** the next step's due date, before and after it was set */
     next?: { stepId: string; due?: string; dueText?: string; set: string };
   };
@@ -246,7 +251,8 @@ export interface TrailEntry {
   text: string;
 }
 
-export type DismissReason = 'patient_declined' | 'not_a_fit' | 'wrong_timing' | 'other';
+/** screen_fail: only from Revert; unlike a decline it keeps the patient's place in the pool (Dec 18, SR47) */
+export type DismissReason = 'patient_declined' | 'screen_fail' | 'not_a_fit' | 'wrong_timing' | 'other';
 
 /** Why a patient was matched by hand, an override of the snapshot's plan. */
 export type PlaceReason = 'clinical_urgency' | 'patient_preference' | 'pi_decision' | 'other';
@@ -274,7 +280,7 @@ export interface Pairing {
   decidedBy: UserId;
   dismissReason?: DismissReason;
   dismissNote?: string;
-  /** matched: the slot returns if consent is not reached by this date */
+  /** held for consent until this date: 14 days from the match, flagged at the meeting in its last week (Dec 18 answers) */
   holdUntil?: string;
   /** set when the team matched the patient by hand instead of taking a recommendation */
   placedByHand?: { reason: PlaceReason; note?: string };

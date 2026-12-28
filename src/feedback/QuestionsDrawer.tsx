@@ -18,7 +18,6 @@ import { useNavigate } from 'react-router';
 import { useStore } from '@/state/store';
 import { useToast } from '@/components/Toast';
 import { QUESTIONS } from './questions';
-import { Mono } from '@/components/ui';
 
 export function answeredCount(feedback: Record<string, { choice?: string; note?: string }>) {
   return QUESTIONS.filter((q) => feedback[q.id]?.choice || feedback[q.id]?.note?.trim()).length;
@@ -73,15 +72,11 @@ export function QuestionsDrawer({ open, onClose }: { open: boolean; onClose: () 
                 <Typography sx={{ fontWeight: 700, color: 'text.secondary', minWidth: 20 }}>{i + 1}</Typography>
                 <Box sx={{ flex: 1 }}>
                   <Typography sx={{ fontWeight: 600 }}>{q.prompt}</Typography>
-                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                    {q.context}
-                    {q.boards.length ? (
-                      <>
-                        {' '}
-                        <Mono sx={{ color: 'text.secondary' }}>[{q.boards.join(', ')}]</Mono>
-                      </>
-                    ) : null}
-                  </Typography>
+                  {q.context.split('\n').map((line) => (
+                    <Typography key={line} variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+                      {line}
+                    </Typography>
+                  ))}
                   {q.lookAt ? (
                     <Link
                       component="button"

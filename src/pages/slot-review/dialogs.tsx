@@ -32,13 +32,14 @@ import {
   type PlaceChange,
   type RevertOutcome,
 } from '@/domain/board';
-import { canSetMainPhysician, defaultPlan, isPendingDecision, isPhysician, useStore } from '@/state/store';
+import { canSetMainPhysician, defaultPlan, HOLD_DAYS, isPendingDecision, isPhysician, useStore } from '@/state/store';
 import { useToast } from '@/components/Toast';
 import { ToneChip, Mono } from '@/components/ui';
 import { GROUP, PATIENT_STATUS } from '@/components/statusMeta';
 import { currentStep, dueInfo, useBoardUi } from './boardUi';
 import { buildPatientList } from './agenda';
-import { Muted } from './parts';
+import { DesignNote } from '@/notes/DesignNote';
+import { holdInfo, Muted } from './parts';
 import { consequenceOf, list } from './reasons';
 
 function PersonSelect({ label, value, onChange }: { label: string; value: UserId; onChange: (u: UserId) => void }) {
@@ -185,8 +186,8 @@ export function PlaceDialog({ target, onClose, onConfirm }: { target: { patientI
             />
           </Box>
           <Muted size={13.5}>
-            Next steps: consent call by {member(plan.consentBy).short}, due {fmtWeekday(plan.consentDue)}; labs by {member(plan.labsBy).short} after consent. Hand off reassigns a step after
-            Confirm Matches. Until then Remove Match puts everyone back.
+            Next steps: pre-screen labs by {member(plan.labsBy).short}, then the consent visit with {member(plan.consentBy).short} by {fmtWeekday(plan.consentDue)}, before
+            screening; the slot is held {HOLD_DAYS} days for consent. Hand off reassigns a step after Confirm Matches. Until then Remove Match puts everyone back.
           </Muted>
         </Stack>
       </DialogContent>
@@ -209,6 +210,17 @@ const REASONS: { value: DismissReason; label: string }[] = [
   { value: 'other', label: 'Other' },
 ];
 
+/** Revert adds Screen fail: unlike a decline, it keeps the patient's place in the pool (Dec 18, SR47). */
+const REVERT_REASONS: { value: DismissReason; label: string }[] = [REASONS[0], { value: 'screen_fail', label: 'Screen fail' }, ...REASONS.slice(1)];
+
+/** What a reason does to the patient's place in the pool (Dec 18 answer, SR47). */
+const poolNote = (reason: DismissReason | null, name: string, when: 'finish' | 'now') =>
+  reason === 'patient_declined'
+    ? `${name} goes to the back of the pool for future ties${when === 'finish' ? ' when the meeting finishes' : ''}.`
+    : reason === 'screen_fail'
+      ? `${name} keeps their place in the pool.`
+      : '';
+
 export function DismissDialog({
   target,
   onClose,
@@ -226,11 +238,15 @@ export function DismissDialog({
   const next = ov?.nextInLine.find((pid) => pid !== target.patientId);
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ pb: 0.5 }}>Decline Recommendation: why not this slot?</DialogTitle>
+      <DialogTitle sx={{ pb: 0.5 }}>
+        Decline Recommendation: why not this slot?
+        <DesignNote id="SR47" />
+      </DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 0.5 }}>
           <Muted size={15}>
-            {ui.nameOf(target.patientId)} → {labelFor(state.trials, target.openingId)}. {ui.nameOf(target.patientId)} stays queued for Optimized Match.{' '}
+            {ui.nameOf(target.patientId)} → {labelFor(state.trials, target.openingId)}. {ui.nameOf(target.patientId)} stays queued for Optimized Match, and the next
+            snapshot may recommend the same slot again.{' '}
             {next ? `The slot goes to its 1st alternate, ${ui.nameOf(next)}, as a recommendation.` : 'No alternate this week: the slot stays open until the next snapshot.'}
           </Muted>
           <ToggleButtonGroup exclusive value={reason} onChange={(_, v: DismissReason | null) => setReason(v)} aria-label="Reason" sx={chipGroupSx}>
@@ -240,6 +256,7 @@ export function DismissDialog({
               </ToggleButton>
             ))}
           </ToggleButtonGroup>
+          {reason === 'patient_declined' ? <Muted size={13.5}>{poolNote(reason, ui.nameOf(target.patientId), 'finish')}</Muted> : null}
           <TextField
             label="Note (optional)"
             placeholder="e.g. prefers to stay local, travel to the site is too far"
@@ -281,7 +298,7 @@ const OUTCOMES: { value: RevertOutcome; label: string; help: string }[] = [
   {
     value: 'dismiss',
     label: 'Release and decline',
-    help: 'The slot is released and this pairing is declined, so it is not recommended again until someone undoes the decline.',
+    help: 'The slot is released and this pairing is declined with a reason, out of this meeting\'s plan. The next snapshot may recommend it again.',
   },
 ];
 
@@ -308,7 +325,7 @@ export function RevertDialog({
   const label = (oid: string) => labelFor(state.trials, oid);
   const who = ui.nameOf(patientId);
   const what =
-    pairing.status === 'pre_screening' ? 'Patient accepted (pre-screening) since' : pairing.status === 'screening' ? 'In screening since' : pairing.placedByHand ? 'Matched by hand' : 'Confirmed';
+    pairing.status === 'pre_screening' ? 'Pre-screening since' : pairing.status === 'screening' ? 'Patient accepted, in screening since' : pairing.placedByHand ? 'Matched by hand' : 'Confirmed';
   const open = pairing.steps.filter((s) => !s.doneAt && !s.auto && s.assignee);
   const done = pairing.steps.filter((s) => s.doneAt && s.kind !== 'accepted');
   const sim = outcome ? sims[outcome] : null;
@@ -351,18 +368,25 @@ export function RevertDialog({
             ) : null}
           </Box>
           {outcome === 'dismiss' ? (
-            <ToggleButtonGroup exclusive value={reason} onChange={(_, v: DismissReason | null) => setReason(v)} aria-label="Reason" sx={chipGroupSx}>
-              {REASONS.map((r) => (
-                <ToggleButton key={r.value} value={r.value} size="small">
-                  {r.label}
-                </ToggleButton>
-              ))}
-            </ToggleButtonGroup>
+            <Box>
+              <ToggleButtonGroup exclusive value={reason} onChange={(_, v: DismissReason | null) => setReason(v)} aria-label="Reason" sx={chipGroupSx}>
+                {REVERT_REASONS.map((r) => (
+                  <ToggleButton key={r.value} value={r.value} size="small">
+                    {r.label}
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
+              {poolNote(reason, who, 'now') ? (
+                <Box sx={{ mt: 0.75 }}>
+                  <Muted size={13.5}>{poolNote(reason, who, 'now')}</Muted>
+                </Box>
+              ) : null}
+            </Box>
           ) : null}
           {outcome ? (
             <TextField
               label="Note (optional)"
-              placeholder={outcome === 'dismiss' ? 'e.g. declined at the consent call' : 'e.g. matched to the wrong patient'}
+              placeholder={outcome === 'dismiss' ? 'e.g. declined at the consent visit' : 'e.g. matched to the wrong patient'}
               size="small"
               fullWidth
               value={note}
@@ -523,8 +547,8 @@ export function FinishMeetingDialog({ onClose, onConfirm }: { onClose: () => voi
   const matched = decided.filter((pr) => isHeld(pr));
   const declined = decided.filter((pr) => pr.status === 'dismissed');
   const consent = (pr: Pairing) => {
-    const s = pr.steps.find((x) => x.kind === 'consent_call' && !x.doneAt);
-    return s?.assignee ? ` · consent call: ${member(s.assignee).short}${s.due ? `, due ${fmtWeekday(s.due)}` : ''}` : '';
+    const s = pr.steps.find((x) => x.kind === 'consent_visit' && !x.doneAt);
+    return s?.assignee ? ` · consent visit: ${member(s.assignee).short}${s.due ? `, by ${fmtWeekday(s.due)}` : ''}` : '';
   };
   // SR18: what the room leaves open, so finishing is a choice and not a surprise
   const notMatched = board.agendaOrder.map((e) => board.patientById[e.patientId]).filter((v) => v?.group === 'recommended' && v.rec);
@@ -566,8 +590,8 @@ export function FinishMeetingDialog({ onClose, onConfirm }: { onClose: () => voi
             </Box>
           ) : null}
           <Muted size={13.5}>
-            The plan now: {counts.matched} of {counts.total} patients matched · {counts.used} of {counts.open} open slots used. Who may confirm the matches is not decided
-            yet; in this demo anyone can. It is in Questions for you.
+            The plan now: {counts.matched} of {counts.total} patients matched · {counts.used} of {counts.open} open slots used. Only whoever holds Run Patient Slot Review
+            confirms the matches ({TEAM.filter((m) => m.runsReview).map((m) => m.short).join(', ')} in this demo).
           </Muted>
         </Stack>
       </DialogContent>
@@ -732,16 +756,18 @@ export function ExportSummaryDialog({ open, onClose }: { open: boolean; onClose:
         const next = step ? ` · next: ${step.label} (${step.assignee ? member(step.assignee).short : 'unassigned'}${due ? `, ${due.text}` : ''})` : '';
         const where = fx ? label(fx.openingId) : v.rec ? label(v.rec.openingId) : '';
         const lines = v.lines.map((l) => `${l.n === 1 ? '1st' : l.n === 2 ? '2nd' : `${l.n}th`} for ${label(l.openingId)}`).join(', ');
-        const line = where ? `${where}${next}` : lines ? `alternate, ${lines}` : v.blocked?.short ?? '';
+        const hold = fx && !board.isPending(fx) ? holdInfo(fx) : undefined;
+        const held = hold?.flagged ? ` · consent not reached, hold ends ${fmtWeekday(hold.until)}` : '';
+        const line = where ? `${where}${next}${held}` : lines ? `alternate, ${lines}` : v.blocked?.short ?? '';
         L.push(`  - ${name(v.patient.id)}${line ? `: ${line}` : ''}`);
       }
     }
     L.push('');
 
-    L.push('PAUSED OR REOPENING (what someone on the list fits or waits for)');
-    for (const n of board.nearFuture.filter((x) => x.waiting.length || x.kind === 'consent')) {
+    L.push('PAUSED OR REOPENING (what someone on the list fits)');
+    for (const n of board.nearFuture.filter((x) => x.waiting.length)) {
       const waiting = n.waiting.map((w) => `${name(w.patientId)} (${w.why})`).join('; ');
-      L.push(`- ${labelFor(state.trials, n.openingId)}: ${n.title}. ${n.note}.${waiting ? ` Fits or waiting: ${waiting}` : ''}`);
+      L.push(`- ${labelFor(state.trials, n.openingId)}: ${n.title}. ${n.note}.${waiting ? ` Fits: ${waiting}` : ''}`);
     }
     const expiring = board.openings.filter((o) => o.opening.expiresOn && o.opening.state === 'open');
     if (expiring.length) {

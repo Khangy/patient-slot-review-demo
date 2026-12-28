@@ -5,10 +5,10 @@ import PersonOffOutlinedIcon from '@mui/icons-material/PersonOffOutlined';
 import { useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router';
 import { dismissReasonLabel, placeCheck, type PatientView } from '@/domain/board';
-import { fmtShort, fmtTime, fmtWeekday } from '@/domain/dates';
+import { addDays, fmtShort, fmtTime, fmtWeekday, TODAY } from '@/domain/dates';
 import { labelFor, member } from '@/domain/names';
 import { clinicalLine } from '@/domain/summary';
-import { canSetMainPhysician, defaultPlan, MAX_QUEUE, STATUS_LABEL, useStore } from '@/state/store';
+import { canSetMainPhysician, defaultPlan, HOLD_DAYS, MAX_QUEUE, STATUS_LABEL, useStore } from '@/state/store';
 import { useToast } from '@/components/Toast';
 import { Mono, useTone } from '@/components/ui';
 import { PhysicianMenu } from '@/components/PhysicianMenu';
@@ -19,7 +19,7 @@ import { StepsPanel } from './StepsPanel';
 import { CriteriaLine } from './criteria';
 import { FLEXIBLE_NOTE, StageStepper, useConsequences, WhyBox, WhyNot } from './cards';
 import { holdersOf, otherSlotsFor, pronoun, slotWord, whyAlternate, whyRecommended } from './reasons';
-import { Badge, Card, DecisionButton, expiryText, MoreMenu, Muted, Pager, Row, SectionLabel, SlotLink, slotsText, type MoreItem } from './parts';
+import { Badge, Card, DecisionButton, expiryText, HoldNote, holdInfo, MoreMenu, Muted, Pager, Row, SectionLabel, SlotLink, slotsText, type MoreItem } from './parts';
 
 // The detail pane, By Patient (the boss's Dec 10 mockups): who the patient is in one line, the
 // five-stage stepper, one card for the slot the plan gives them (or why they have none) with the
@@ -169,19 +169,21 @@ function MatchCard({ pv, openingId }: { pv: PatientView; openingId: string }) {
   const fx = pv.fixedPairing?.openingId === openingId ? pv.fixedPairing : undefined;
   const pending = !!fx && board.isPending(fx);
   const atThisMeeting = pv.agenda?.status === 'committed_now' || pv.agenda?.status === 'placed_now';
-  const kind = !fx ? 'recommended' : pending ? 'provisional' : fx.status === 'pre_screening' ? 'accepted' : fx.status === 'screening' ? 'screening' : 'confirmed';
+  // Consent comes before screening, not before pre-screening (Dec 18): pre-screening is still Confirmed
+  const kind = !fx ? 'recommended' : pending ? 'provisional' : fx.status === 'pre_screening' ? 'prescreening' : fx.status === 'screening' ? 'accepted' : 'confirmed';
   const meta = {
     recommended: { tone: 'blue', badge: `Recommended for ${name}`, filled: false },
     provisional: { tone: 'amber', badge: 'Slot Provisionally Matched', filled: true },
     confirmed: { tone: 'green', badge: 'Confirmed', filled: true },
-    accepted: { tone: 'purple', badge: 'Patient Accepted', filled: true },
-    screening: { tone: 'indigo', badge: 'Screening', filled: true },
-  }[kind] as { tone: 'blue' | 'amber' | 'green' | 'purple' | 'indigo'; badge: string; filled: boolean };
+    prescreening: { tone: 'green', badge: 'Confirmed · Pre-screening', filled: true },
+    accepted: { tone: 'purple', badge: 'Patient Accepted · Screening', filled: true },
+  }[kind] as { tone: 'blue' | 'amber' | 'green' | 'purple'; badge: string; filled: boolean };
   const why = whyRecommended({ board, state, nameOf: ui.nameOf }, pid, openingId, 'patient');
   const expires = ov.opening.expiresOn;
   const plan = defaultPlan();
-  const consent = fx?.steps.find((s) => s.kind === 'consent_call');
+  const consent = fx?.steps.find((s) => s.kind === 'consent_visit');
   const labs = fx?.steps.find((s) => s.kind === 'prescreen_labs');
+  const hold = fx && !pending ? holdInfo(fx) : undefined;
   const showWhy = kind === 'recommended' || kind === 'provisional' || atThisMeeting;
   return (
     <Card tone={meta.tone}>
@@ -189,6 +191,7 @@ function MatchCard({ pv, openingId }: { pv: PatientView; openingId: string }) {
         <SlotLink openingId={openingId} size={20} />
         <Muted size={15.5}>{slotsText(ov)}</Muted>
         {expires && kind === 'recommended' ? <ExpiryNote on={expires} /> : null}
+        {hold?.flagged ? <HoldNote hold={hold} /> : null}
         <Box sx={{ flex: 1 }} />
         <Box sx={{ alignSelf: 'center', display: 'flex', alignItems: 'center' }}>
           <Badge label={meta.badge} tone={meta.tone} filled={meta.filled} />
@@ -199,14 +202,15 @@ function MatchCard({ pv, openingId }: { pv: PatientView; openingId: string }) {
       {showWhy ? <WhyBox title={why.title} why={why.why} alternates={why.alternates} /> : null}
       {kind === 'provisional' ? (
         <Muted size={14.5}>
-          After Confirm Matches: consent call by {member(consent?.assignee ?? plan.consentBy).short}, due {fmtWeekday(consent?.due ?? plan.consentDue)}; labs by{' '}
-          {member(labs?.assignee ?? plan.labsBy).short} after consent.
+          After Confirm Matches: pre-screen labs by {member(labs?.assignee ?? plan.labsBy).short}, then the consent visit with{' '}
+          {member(consent?.assignee ?? plan.consentBy).short} by {fmtWeekday(consent?.due ?? plan.consentDue)}, before screening. The slot is held until{' '}
+          {fmtWeekday(fx?.holdUntil ?? addDays(TODAY, HOLD_DAYS))} for consent.
         </Muted>
       ) : null}
       {kind === 'recommended' || kind === 'provisional' ? (
         <Row sx={{ gap: 1, pt: 0.5, borderTop: 1, borderColor: 'divider' }}>
           <Muted size={13.5} sx={{ flex: 1, minWidth: 220, pt: 0.5 }}>
-            {ui.locked ? 'The meeting finished: this recommendation stays until the next snapshot.' : FLEXIBLE_NOTE}
+            {board.meetingFinished ? 'The meeting finished: this recommendation stays until the next snapshot.' : FLEXIBLE_NOTE}
           </Muted>
           {kind === 'recommended' ? (
             <>
@@ -326,16 +330,14 @@ function AlternateCard({ pv }: { pv: PatientView }) {
 }
 
 function NoSlotCard({ pv }: { pv: PatientView }) {
-  const { state, board, actions } = useStore();
+  const { board } = useStore();
   const ui = useBoardUi();
-  const toast = useToast();
   const navigate = useNavigate();
   const b = pv.blocked;
   const pid = pv.patient.id;
   const later = b?.openingIds ?? [];
   const first = later[0];
   const ov = first ? board.openingById[first] : undefined;
-  const watching = !!first && pv.patient.watches.find((w) => w.reason === 'slot' && w.openingId === first);
   const why =
     b?.reason === 'no_longer_eligible'
       ? b.detail
@@ -351,23 +353,8 @@ function NoSlotCard({ pv }: { pv: PatientView }) {
   return (
     <Card tone="red">
       <Box sx={{ fontSize: 18, fontWeight: 700 }}>No open slot fits this week</Box>
-      <Box sx={{ fontSize: 16, lineHeight: 1.55 }}>
-        {why}
-        {watching ? ` Watching ${ov!.short} for a slot since ${fmtShort(watching.since)}.` : ''}
-      </Box>
+      <Box sx={{ fontSize: 16, lineHeight: 1.55 }}>{why}</Box>
       <Row sx={{ gap: 1 }}>
-        {first && !watching && b?.reason !== 'no_longer_eligible' ? (
-          <Button
-            variant="outlined"
-            onClick={() => {
-              const t = ov!.trial;
-              actions.addWatch(pid, { trialId: t.id, openingId: first, reason: 'slot', reviewEveryDays: 30 });
-              toast(`${ui.nameOf(pid)} is watching ${labelFor(state.trials, first)} for a slot.`);
-            }}
-          >
-            Watch for a slot
-          </Button>
-        ) : null}
         {first ? (
           <Button variant="outlined" color="inherit" onClick={() => ui.openSlot(first)}>
             See {ov?.short ?? 'the slot'}
@@ -444,7 +431,7 @@ function OtherSlots({ pv }: { pv: PatientView }) {
       <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
         {rows.map((oid) => {
           const ov = board.openingById[oid];
-          const holders = holdersOf(board, oid).filter((h) => h.patientId !== pid);
+          const holders = holdersOf(board, oid, { thisWeek: true }).filter((h) => h.patientId !== pid);
           const free = Math.max(0, ov.openAtSnapshot - holders.length);
           const holderText = [
             ...holders.map((h) => `${h.matched ? (h.pending ? 'Provisionally matched to' : 'Confirmed for') : 'Recommended for'} ${ui.nameOf(h.patientId)}`),

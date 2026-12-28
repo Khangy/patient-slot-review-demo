@@ -47,10 +47,14 @@ export interface BoardUi {
   mrnOf(patientId: string): string;
   /** after a dialog: focus the detail pane's heading so the room (and a screen reader) lands on the result */
   focusDetail(): void;
-  /** SR18: after Finish the board is read-only until the next snapshot */
+  /** the viewer holds Run Patient Slot Review: they run the meeting (Dec 18 answer, SR46) */
+  canRun: boolean;
+  /** SR18: after Finish the board is read-only until the next snapshot; and always for a viewer who does not run the meeting */
   locked: boolean;
   /** why a decision button is disabled while locked */
   lockReason: string;
+  /** the same, in a few words for a menu item */
+  lockShort: string;
 }
 
 /** The detail pane's heading: focus lands here after a dialog. */

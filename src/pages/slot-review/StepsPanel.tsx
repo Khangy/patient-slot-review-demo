@@ -11,12 +11,14 @@ import { DesignNote } from '@/notes/DesignNote';
 import { currentStep, useBoardUi } from './boardUi';
 import { useBoardActions } from './BoardActions';
 import { StepDot } from './dialogs';
-import { DueText, Muted, Row, SectionLabel } from './parts';
+import { DueText, holdInfo, holdSentence, Muted, Row, SectionLabel } from './parts';
 
 // A confirmed match (or one in pre-screening or screening): its steps with owner, due date and
 // consent hold, and its history. The steps open once the meeting confirms the match (SR18); during
-// the meeting a provisional match shows only who will call (SR40). Revert… takes a confirmed
-// match back (SR10). A step marked done by mistake has Undo, latest first.
+// the meeting a provisional match shows only the next steps (SR40). The chain is fixed (SR3, Dec 18):
+// labs, pre-screening, the PI's review, the consent visit (within 1 week), then screening. The slot
+// is held 14 days for consent and flagged here in its last week. Revert… takes a confirmed match
+// back (SR10). A step marked done by mistake has Undo, latest first.
 
 export function StepsPanel({ pv }: { pv: PatientView }) {
   const { actions, me } = useStore();
@@ -27,7 +29,8 @@ export function StepsPanel({ pv }: { pv: PatientView }) {
   const pr = pv.fixedPairing!;
   const step = currentStep(pr);
   const undoable = lastUndoableStep(pr);
-  const consentPending = pr.status === 'accepted' && pr.holdUntil && !pr.steps.find((s) => s.kind === 'consent_call')?.doneAt;
+  const hold = holdInfo(pr);
+  const orange = useTone('orange');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -43,13 +46,19 @@ export function StepsPanel({ pv }: { pv: PatientView }) {
       <Row sx={{ gap: 1 }}>
         <Box component="span" sx={{ fontSize: 15, flex: 1, minWidth: 220 }}>
           {how} {fmtWhen(pr.decidedAt)} by {member(pr.decidedBy).short}
-          {consentPending ? ` · slot held until ${fmtWeekday(pr.holdUntil!)} for consent` : ''}
+          {hold ? ` · slot held until ${fmtWeekday(hold.until)} for consent` : ''}
         </Box>
         <Button variant="outlined" color="inherit" onClick={() => act.revert(pr)}>
           Revert…
         </Button>
         <DesignNote id="SR10" />
       </Row>
+      {hold?.flagged ? (
+        <Box role="note" sx={{ px: 1.5, py: 1, borderRadius: 1.5, border: '1.5px solid', borderColor: orange.border, bgcolor: orange.bg, color: orange.fg, fontSize: 15, fontWeight: 600 }}>
+          {holdSentence(hold)}
+          <DesignNote id="SR45" />
+        </Box>
+      ) : null}
       <Box component="ol" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
         {pr.steps.map((s, i) => {
           const done = !!s.doneAt;

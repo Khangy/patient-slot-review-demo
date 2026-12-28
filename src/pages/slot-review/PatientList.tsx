@@ -17,7 +17,7 @@ import { DesignNote } from '@/notes/DesignNote';
 import { dueThisWeek, openStepsFor, useBoardUi } from './boardUi';
 import { liveSteps, type ListGroup } from './agenda';
 import { AddToReviewDialog } from './dialogs';
-import { Muted } from './parts';
+import { HoldNote, holdInfo, Muted } from './parts';
 import { slotWord } from './reasons';
 
 // The patient list (SR34), By Patient's left column: "6 patients", then the live groups the boss
@@ -271,9 +271,9 @@ export function rowLine(board: Board, v: PatientView): string {
     case 'provisional':
       return `Provisionally Matched → ${label(fx!.openingId)}`;
     case 'confirmed':
-      return `Confirmed → ${label(fx!.openingId)}`;
+      return `${fx!.status === 'pre_screening' ? 'Pre-screening' : 'Confirmed'} → ${label(fx!.openingId)}`;
     case 'progress':
-      return `${fx!.status === 'screening' ? 'Screening' : 'Patient accepted'} → ${label(fx!.openingId)}`;
+      return `Patient accepted, screening → ${label(fx!.openingId)}`;
     case 'alternate': {
       if (!v.lines.length) return v.blocked?.short ?? 'Slot given to another patient';
       const same = v.lines.every((l) => l.n === v.lines[0].n);
@@ -309,6 +309,8 @@ function PatientRow({ view: v, group: g }: { view: PatientView; group: ListGroup
   const selected = ui.patientId === p.id;
   const line = rowLine(board, v);
   const lineColor = g.tone === 'grey' ? 'text.secondary' : t.fg;
+  // a match still waiting for consent in the last week of its hold (Dec 18 answers)
+  const hold = v.fixedPairing && !board.isPending(v.fixedPairing) ? holdInfo(v.fixedPairing) : undefined;
   return (
     <Box component="li">
       <ButtonBase
@@ -356,6 +358,11 @@ function PatientRow({ view: v, group: g }: { view: PatientView; group: ListGroup
         >
           {line}
         </Box>
+        {hold?.flagged ? (
+          <Box sx={{ mt: 0.125, lineHeight: 1.4 }}>
+            <HoldNote hold={hold} size={13.5} />
+          </Box>
+        ) : null}
       </ButtonBase>
     </Box>
   );

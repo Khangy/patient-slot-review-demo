@@ -119,20 +119,20 @@ export interface Decision {
 }
 
 /**
- * What may open (SR4, SR23). Only a dated opening within 4 weeks is "Opening soon"; the rest is
- * "On hold". A slot held for consent may reopen if consent is not reached ("Held for consent").
+ * What will open (SR4, SR23). Only a dated reopening within 28 days is "Reopens soon"; the rest is
+ * "Paused by sponsor". Only openings that will certainly open (Dec 18 answer): a slot held for
+ * consent, or held by someone in screening, is not listed as one that may come back.
  */
 export interface NearFutureItem {
   id: string;
   openingId: string;
-  kind: 'opens_on' | 'no_date' | 'consent' | 'may_return';
+  kind: 'opens_on' | 'no_date';
   date?: string;
   slots: number;
-  title: string; // "Opens Dec 1" | "On hold, no date set" | "1 slot may reopen Nov 19 if consent is not reached"
+  title: string; // "Reopens Dec 21" | "Paused by sponsor, no reopen date"
   note: string;
-  /** consent: the committed pairing whose slot may reopen */
-  heldForPatientId?: string;
-  waiting: { patientId: string; why: 'queued' | 'watching' | 'fits' }[];
+  /** who on the list it would serve. Patients watching a trial are not part of the meeting (Dec 18 answer, A8). */
+  waiting: { patientId: string; why: 'queued' | 'fits' }[];
   /** patients who fit but already have a proposal or a held slot elsewhere */
   placedElsewhere: number;
 }
@@ -145,7 +145,7 @@ export type BoardStatus = 'provisional' | 'confirmed' | 'pre_screening' | 'scree
  *   (nothing queued) open slots they fit.
  * - Blocked: queued, or added by hand, but the snapshot has no slot for them.
  * - In progress: pre-screening or screening (and a slot committed at an earlier meeting, still
- *   waiting for consent).
+ *   waiting for consent: in its last week of the 14-day hold the board flags it, Dec 18 answers).
  * - Decided: what the room decided at this meeting: committed to offer, placed by hand,
  *   dismissed, removing at Finish. Also anyone the frozen agenda lists who left it since.
  */
@@ -229,7 +229,11 @@ export interface PatientView {
   agenda?: AgendaInfo;
   /** the patient list's group, live (SR34); undefined when not on the list */
   group?: PatientGroup;
-  /** the stepper's stage (SR35); undefined for alternates, declined and no-slot patients */
+  /**
+   * the stepper's stage (SR35); undefined for alternates, declined and no-slot patients. Consent
+   * comes before screening, not before pre-screening (Dec 18 answer): pre-screening is still
+   * Confirmed, the consent visit makes it Patient Accepted. Screen Pass / Screen Fail needs a result.
+   */
   stage?: Stage;
   /** the slot the plan gives them now: the snapshot's recommendation, or 1st alternate for a slot freed at the meeting */
   rec?: { openingId: string; via: 'plan' | 'line' };
@@ -275,7 +279,7 @@ export interface Board {
   isPending(pr: Pairing): boolean;
 }
 
-/** "Reopens soon" reaches 4 weeks ahead; further out (or no date) is "Paused". */
+/** "Reopens soon" reaches 28 days ahead (Dec 18 answer); further out (or no date) is "Paused". */
 export const SOON_DAYS = 28;
 
 /**
@@ -305,6 +309,7 @@ export const isHeld = (pr: Pairing): boolean => HELD.includes(pr.status);
 /** Why a recommendation was declined (Decline Recommendation, the old Dismiss). */
 const DISMISS_LABEL: Record<string, string> = {
   patient_declined: 'Patient declined',
+  screen_fail: 'Screen fail',
   not_a_fit: 'Not a fit on review',
   wrong_timing: 'Wrong timing, keep for later',
   other: 'Other',
@@ -343,7 +348,6 @@ export function computeBoard(state: BoardInput): Board {
   const isPending = (pr: Pairing) => meetingOpen && !!snapAt && pr.decidedAt >= snapAt && pr.status !== 'dismissed';
   const removedAtFinish = new Set(meeting?.status === 'finished' ? (meeting.removals ?? []).map((r) => r.patientId) : []);
   const openingPairs = trials.flatMap((trial) => trial.openings.map((opening) => ({ trial, opening })));
-  const openingOf = (id: string) => openingPairs.find((x) => x.opening.id === id);
 
   // matches
   const matchesBy: Record<string, Record<string, Match>> = {};
@@ -356,12 +360,25 @@ export function computeBoard(state: BoardInput): Board {
   const matchOf = (pid: string, oid: string) => matchesBy[pid]?.[oid];
 
   // Pool seniority, as the app reads it: the earliest of the patient's queued rows that are
-  // still a fit (eligible or pending review). It only ever breaks ties.
-  const inPoolSince = (p: Patient): string | undefined =>
-    p.queue
-      .filter((e) => isFit(matchOf(p.id, e.openingId)))
-      .map((e) => e.queuedOn)
-      .sort()[0] ?? p.queue.map((e) => e.queuedOn).sort()[0];
+  // still a fit (eligible or pending review). It only ever breaks ties. A patient who declined a
+  // slot goes to the back of the pool once the decline is confirmed (at Finish, or a revert
+  // between meetings); a screen fail, or any other reason, keeps their place (Dec 18 answer, SR47).
+  const declinedOn: Record<string, string> = {};
+  for (const pr of state.pairings) {
+    if (pr.status !== 'dismissed' || pr.dismissReason !== 'patient_declined') continue;
+    if (meetingOpen && !!snapAt && pr.decidedAt >= snapAt) continue;
+    const d = pr.decidedAt.slice(0, 10);
+    if (!declinedOn[pr.patientId] || d > declinedOn[pr.patientId]) declinedOn[pr.patientId] = d;
+  }
+  const inPoolSince = (p: Patient): string | undefined => {
+    const base =
+      p.queue
+        .filter((e) => isFit(matchOf(p.id, e.openingId)))
+        .map((e) => e.queuedOn)
+        .sort()[0] ?? p.queue.map((e) => e.queuedOn).sort()[0];
+    const back = declinedOn[p.id];
+    return back && (!base || back > base) ? back : base;
+  };
   const bySeniority = (a: Patient, b: Patient): number => {
     const da = inPoolSince(a) ?? '9999';
     const db = inPoolSince(b) ?? '9999';
@@ -373,7 +390,10 @@ export function computeBoard(state: BoardInput): Board {
   const fixed = pairings.filter(isHeld);
   const fixedByPatient = Object.fromEntries(fixed.map((pr) => [pr.patientId, pr]));
   const dismissedPairings = pairings.filter((pr) => pr.status === 'dismissed');
-  const dismissedKeys = new Set(dismissedPairings.map((pr) => key(pr.patientId, pr.openingId)));
+  // A decline keeps the pairing out of this meeting's plan only: the next run (Run snapshot) may
+  // recommend the same patient for the same slot again, as the app does (Dec 18 answer, SR47).
+  const blockingDismissals = dismissedPairings.filter((pr) => !!snapAt && pr.decidedAt >= snapAt);
+  const dismissedKeys = new Set(blockingDismissals.map((pr) => key(pr.patientId, pr.openingId)));
 
   // capacity
   const openNow: Record<string, number> = {};
@@ -503,17 +523,13 @@ export function computeBoard(state: BoardInput): Board {
   const waitingFor = (oid: string, exclude: string[] = []) => {
     const out: NearFutureItem['waiting'] = [];
     const seen = new Set(exclude);
-    const add = (patientId: string, why: 'queued' | 'watching' | 'fits') => {
+    const add = (patientId: string, why: 'queued' | 'fits') => {
       if (seen.has(patientId)) return;
       seen.add(patientId);
       out.push({ patientId, why });
     };
     const eligible = patients.filter((p) => seekingLike(p) && !fixedByPatient[p.id] && isFit(matchOf(p.id, oid)));
     eligible.filter((p) => p.queue.some((e) => e.openingId === oid) && !assignment[p.id]).sort(bySeniority).forEach((p) => add(p.id, 'queued'));
-    const o = openingOf(oid);
-    patients
-      .filter((p) => !leaving.has(p.id) && p.watches.some((w) => w.reason === 'slot' && (w.openingId === oid || (!w.openingId && w.trialId === o?.trial.id))))
-      .forEach((p) => add(p.id, 'watching'));
     eligible.filter((p) => !assignment[p.id]).sort(bySeniority).forEach((p) => add(p.id, 'fits'));
     return out;
   };
@@ -545,42 +561,9 @@ export function computeBoard(state: BoardInput): Board {
             },
       );
     }
-    opening.externalHolds.forEach((h, i) => {
-      if (!h.mayReturnOn) return;
-      nearFuture.push({
-        id: `nf-ext-${opening.id}-${i}`,
-        openingId: opening.id,
-        kind: 'may_return',
-        date: h.mayReturnOn,
-        slots: 1,
-        title: `1 slot may reopen ${fmtShort(h.mayReturnOn)}`,
-        note: h.returnNote ?? h.label,
-        placedElsewhere: 0,
-        waiting: waitingFor(opening.id),
-      });
-    });
-    fixed
-      .filter((pr) => pr.openingId === opening.id && pr.status === 'accepted' && pr.holdUntil)
-      .filter((pr) => !pr.steps.find((s) => s.kind === 'consent_call')?.doneAt)
-      .forEach((pr) => {
-        nearFuture.push({
-          id: `nf-hold-${pr.id}`,
-          openingId: opening.id,
-          kind: 'consent',
-          date: pr.holdUntil,
-          slots: 1,
-          title: `1 slot may reopen ${fmtShort(pr.holdUntil!)} if consent is not reached`,
-          note: `Held for consent until ${fmtShort(pr.holdUntil!)}`,
-          heldForPatientId: pr.patientId,
-          placedElsewhere: 0,
-          waiting: waitingFor(opening.id, [pr.patientId]),
-        });
-      });
   }
   for (const n of nearFuture) {
-    n.placedElsewhere = patients.filter(
-      (p) => seekingLike(p) && p.id !== n.heldForPatientId && isFit(matchOf(p.id, n.openingId)) && (!!assignment[p.id] || !!fixedByPatient[p.id]),
-    ).length;
+    n.placedElsewhere = patients.filter((p) => seekingLike(p) && isFit(matchOf(p.id, n.openingId)) && (!!assignment[p.id] || !!fixedByPatient[p.id])).length;
   }
   nearFuture.sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'));
 
@@ -616,7 +599,7 @@ export function computeBoard(state: BoardInput): Board {
     } else {
       const live = fitIds.filter((oid) => !dismissedKeys.has(key(p.id, oid)));
       if (live.length === 0) {
-        const pr = dismissedPairings.filter((x) => x.patientId === p.id).sort((a, c) => (a.decidedAt < c.decidedAt ? 1 : -1))[0];
+        const pr = blockingDismissals.filter((x) => x.patientId === p.id).sort((a, c) => (a.decidedAt < c.decidedAt ? 1 : -1))[0];
         const why = `${dismissReasonLabel(pr.dismissReason)}${pr.dismissNote ? `: ${pr.dismissNote}` : ''}`;
         b = {
           patientId: p.id,
@@ -677,7 +660,7 @@ export function computeBoard(state: BoardInput): Board {
   for (const p of patients) {
     if (!(p.addedToReviewBy || listed.has(p.id)) || p.status === 'not_seeking' || leaving.has(p.id)) continue;
     if (p.queue.length || fixedByPatient[p.id] || possibleNowOf(p).length || assignment[p.id]) continue;
-    const later = [...new Set(nearFuture.filter((n) => n.kind !== 'consent' && isFit(matchOf(p.id, n.openingId))).map((n) => n.openingId))];
+    const later = [...new Set(nearFuture.filter((n) => isFit(matchOf(p.id, n.openingId))).map((n) => n.openingId))];
     const b: Blocked = {
       patientId: p.id,
       reason: 'nothing_fits',
@@ -792,7 +775,7 @@ export function computeBoard(state: BoardInput): Board {
   const patientViews: PatientView[] = patients.map((p) => {
     const fx = fixedByPatient[p.id];
     const possibleNow = possibleNowOf(p);
-    const possibleSoon = nearFuture.filter((n) => n.heldForPatientId !== p.id && n.waiting.some((w) => w.patientId === p.id)).map((n) => n.id);
+    const possibleSoon = nearFuture.filter((n) => n.waiting.some((w) => w.patientId === p.id)).map((n) => n.id);
     const decision =
       decisions.find((d) => d.patientId === p.id && d.kind !== 'proposed' && d.kind !== 'dismissed') ??
       decisions.find((d) => d.patientId === p.id && d.kind === 'proposed') ??
@@ -860,7 +843,10 @@ export function computeBoard(state: BoardInput): Board {
       case 'placed_now':
         group = meetingOpen ? 'provisional' : 'confirmed';
         break;
+      // pre-screening is still Confirmed: consent comes before screening (Dec 18); the consent visit makes it Patient Accepted
       case 'pre_screening':
+        group = 'confirmed';
+        break;
       case 'screening':
         group = 'progress';
         break;
@@ -878,7 +864,7 @@ export function computeBoard(state: BoardInput): Board {
         break;
     }
     const stage: Stage | undefined =
-      group === 'recommended' ? 0 : group === 'provisional' ? 1 : group === 'confirmed' ? 2 : fx?.status === 'pre_screening' ? 3 : fx?.status === 'screening' ? 4 : undefined;
+      group === 'recommended' ? 0 : group === 'provisional' ? 1 : group === 'confirmed' || fx?.status === 'pre_screening' ? 2 : fx?.status === 'screening' ? 3 : undefined;
 
     let boardStatus: BoardStatus;
     if (fx?.status === 'accepted') boardStatus = isPending(fx) ? 'provisional' : 'confirmed';
@@ -955,11 +941,16 @@ export function computeBoard(state: BoardInput): Board {
 
 /**
  * The plan band's counts (SR33): patients with a recommendation or a provisional match, of the
- * patients on the list; and the slots they use, of the slots open when the snapshot ran. After
- * Finish it counts what the room confirmed.
+ * patients on the list who need a slot this week (not those matched at an earlier meeting, in
+ * progress); and the slots they use, of the slots open when the snapshot ran. After Finish it
+ * counts what the room confirmed.
  */
 export function planCounts(board: Board): { matched: number; total: number; used: number; open: number; confirmed: boolean } {
-  const views = board.agendaOrder.map((e) => board.patientById[e.patientId]).filter(Boolean);
+  const earlier = new Set(['committed', 'pre_screening', 'screening']);
+  const views = board.agendaOrder
+    .map((e) => board.patientById[e.patientId])
+    .filter(Boolean)
+    .filter((v) => !earlier.has(v.agenda?.status ?? ''));
   const matched = board.meetingFinished
     ? views.filter((v) => v.agenda?.status === 'committed_now' || v.agenda?.status === 'placed_now').length
     : views.filter((v) => v.group === 'recommended' || v.group === 'provisional').length;
@@ -990,7 +981,7 @@ export type PlaceCheck =
   /** accept: the snapshot's own plan (their recommendation, or 1st alternate for a freed slot), one click; place: by hand, an override of the plan */
   | { ok: true; kind: 'accept' | 'place' };
 
-const HELD_WORD: Record<HeldStatus, string> = { accepted: 'Confirmed', pre_screening: 'Patient accepted', screening: 'Screening' };
+const HELD_WORD: Record<HeldStatus, string> = { accepted: 'Confirmed', pre_screening: 'Pre-screening', screening: 'Patient accepted, screening' };
 
 /**
  * Can this patient be matched to this opening's slot right now, and is it the plan's own match
@@ -1074,16 +1065,9 @@ export function applyMove(
   let pairings = state.pairings.filter((x) => x !== own && x !== displaced?.pairing && !(x.patientId === patientId && x.openingId === openingId));
   const mine = make(patientId, openingId);
   const swap: PairingSwap = { replaced: [own, displaced?.pairing].filter((x): x is Pairing => !!x), created: [], moved: [] };
-  if (displaced && to) {
-    if (displaced.pairing) {
-      const theirs = make(displaced.patientId, to, patientId);
-      pairings = pairings.filter((x) => !(x.patientId === displaced!.patientId && x.openingId === to));
-      pairings.push(theirs);
-      swap.created.push(theirs.id);
-    } else {
-      swap.moved.push({ patientId: displaced.patientId, openingId: to });
-    }
-  }
+  // The patient moved out is recommended for the slot this one left when they fit it. Never a
+  // provisional match, even if they had one here: a match needs the team's approval (Dec 18, SR39).
+  if (displaced && to) swap.moved.push({ patientId: displaced.patientId, openingId: to });
   if (swap.replaced.length || swap.created.length || swap.moved.length) mine.swap = swap;
   pairings.push(mine);
   return { pairings, vacated, displaced: displaced && { patientId: displaced.patientId, to, hadPairing: !!displaced.pairing } };
@@ -1163,7 +1147,10 @@ export function lastUndoableStep(pr: Pairing): Step | undefined {
   return [...pr.steps].reverse().find((s) => s.doneAt && !s.auto && s.kind !== 'accepted');
 }
 
-/** reopen: released, they stay queued and the next snapshot may propose the same slot again; dismiss: released and kept out */
+/**
+ * reopen: released, they stay queued; dismiss: released and declined with a reason, out of this
+ * meeting's plan. Either way the next snapshot may recommend the same slot again (Dec 18, SR47).
+ */
 export type RevertOutcome = 'reopen' | 'dismiss';
 
 /**
@@ -1182,7 +1169,7 @@ export function simulateRevert(state: SimState, board: Board, pairing: Pairing, 
     meeting: state.meeting,
     pairings:
       outcome === 'dismiss'
-        ? [...rest, { id: 'sim', patientId, openingId, status: 'dismissed', decidedAt: pairing.decidedAt, decidedBy: pairing.decidedBy, steps: [], trail: [] }]
+        ? [...rest, { id: 'sim', patientId, openingId, status: 'dismissed', decidedAt: state.snapshot?.at ?? pairing.decidedAt, decidedBy: pairing.decidedBy, steps: [], trail: [] }]
         : rest,
   });
   const to = sim.proposals.find((x) => x.patientId === patientId)?.openingId;

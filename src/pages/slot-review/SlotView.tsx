@@ -1,4 +1,5 @@
-import { Box, Button, Typography } from '@mui/material';
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography } from '@mui/material';
+import { useState } from 'react';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import { placeCheck, type OpeningView } from '@/domain/board';
 import { isFit, keyCriteria, keyCriterion } from '@/domain/matching';
@@ -15,14 +16,16 @@ import { useBoardActions } from './BoardActions';
 import { CriteriaLine } from './criteria';
 import { FLEXIBLE_NOTE, useConsequence, WhyBox, WhyNot } from './cards';
 import { EXPIRING_DAYS } from './rail';
-import { consequenceSentence, holdersOf, holdOf, onList, pronoun, slotWord, whyRecommended } from './reasons';
-import { Card, CardLabel, DecisionButton, expiryText, Muted, Pager, PatientLink, Row, SectionLabel, slotsText } from './parts';
+import { consequenceSentence, freeSlots, holdersOf, holdOf, inPlay, slotWord, whyRecommended } from './reasons';
+import { Card, CardLabel, DecisionButton, expiryText, HoldNote, holdInfo, Muted, Pager, PatientLink, Row, SectionLabel, slotsText } from './parts';
 
 // By Slot (the boss's Dec 10 mockup "most urgent first"): one cohort in the pane, picked in the
 // slot rail, with Cohort N of M. The header says what the cohort is about in words (its key
 // criteria, phase, PI); an orange banner when the sponsor releases the slot soon (SR42); one card
 // per patient the slot is recommended to or matched with, the reason in plain sentences; then the
-// other patients on this week's list who fit it, each with what matching them would do.
+// other patients on this week's list who fit it, each with what matching them would do. The
+// clinical team sets or changes the release date here until sponsors can (Dec 18 answer, SR42).
+// Patients watching a trial are not part of the meeting (Dec 18 answer, A8): no watch lines here.
 
 export function SlotView({ openingId }: { openingId: string }) {
   const { board } = useStore();
@@ -34,7 +37,7 @@ export function SlotView({ openingId }: { openingId: string }) {
   const n = ui.slotOrder.indexOf(openingId);
   const open = o.state === 'open';
   const holders = open ? holdersOf(board, openingId) : [];
-  const free = open ? Math.max(0, ov.openAtSnapshot - holders.length) : 0;
+  const free = open ? freeSlots(board, openingId, holders) : 0;
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -96,6 +99,7 @@ export function SlotView({ openingId }: { openingId: string }) {
 
 /** The orange deadline banner (SR42), or the cohort's state in one line. */
 function Banner({ ov }: { ov: OpeningView }) {
+  const [editing, setEditing] = useState(false);
   const o = ov.opening;
   const days = o.expiresOn ? daysBetween(TODAY, o.expiresOn) : undefined;
   const tone: ToneName = o.state !== 'open' ? (o.opensOn ? 'teal' : 'grey') : days !== undefined && days <= EXPIRING_DAYS ? 'orange' : 'blue';
@@ -124,8 +128,63 @@ function Banner({ ov }: { ov: OpeningView }) {
       <Box sx={{ fontSize: 17, fontWeight: 800, color: t.fg }}>{lead}</Box>
       {middle ? <Box sx={{ fontSize: 15.5, flex: 1, minWidth: 220 }}>{middle}</Box> : <Box sx={{ flex: 1 }} />}
       <Box sx={{ fontSize: 15.5, fontWeight: 700, whiteSpace: 'nowrap' }}>{right}</Box>
+      {o.state === 'open' ? (
+        <Button size="small" color="inherit" variant="outlined" onClick={() => setEditing(true)} sx={{ whiteSpace: 'nowrap' }}>
+          {o.expiresOn ? 'Change date…' : 'Set release date…'}
+        </Button>
+      ) : null}
       <DesignNote id="SR42" />
+      {editing ? <ExpiryDialog ov={ov} onClose={() => setEditing(false)} /> : null}
     </Box>
+  );
+}
+
+/**
+ * The date the sponsor releases an unfilled slot to another site. The sponsor ideally keeps it
+ * up to date; for now the clinical team enters it (Dec 18 answer, SR42). Not a meeting decision:
+ * anyone on the team, any time.
+ */
+function ExpiryDialog({ ov, onClose }: { ov: OpeningView; onClose: () => void }) {
+  const { actions } = useStore();
+  const toast = useToast();
+  const was = ov.opening.expiresOn;
+  const [date, setDate] = useState(was ?? '');
+  const save = (to: string | null) => {
+    actions.setExpiry(ov.opening.id, to);
+    onClose();
+    toast(to ? `${ov.short}: the sponsor releases the slot ${fmtShort(to)} if it is not filled.` : `${ov.short}: no release date.`, {
+      actionLabel: 'Undo',
+      onAction: () => actions.setExpiry(ov.opening.id, was ?? null),
+    });
+  };
+  return (
+    <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
+      <DialogTitle sx={{ pb: 0.5 }}>{was ? 'Change the release date' : 'Set a release date'}</DialogTitle>
+      <DialogContent>
+        <Typography sx={{ fontSize: 15, mb: 2 }}>
+          {ov.short}: the date the sponsor releases the open slot to another site if it is not filled. The clinical team keeps it up to date from what the sponsor says.
+        </Typography>
+        <TextField
+          type="date"
+          label="Release date"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          fullWidth
+          slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: TODAY } }}
+        />
+      </DialogContent>
+      <DialogActions>
+        {was ? (
+          <Button color="inherit" onClick={() => save(null)} sx={{ mr: 'auto' }}>
+            Remove date
+          </Button>
+        ) : null}
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" disabled={!date || date < TODAY || date === was} onClick={() => save(date)}>
+          Save
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 
@@ -140,14 +199,15 @@ function HolderCard({ ov, patientId }: { ov: OpeningView; patientId: string }) {
   const name = ui.nameOf(patientId);
   const fx = pv.fixedPairing?.openingId === oid ? pv.fixedPairing : undefined;
   const pending = !!fx && board.isPending(fx);
-  const kind = !fx ? 'recommended' : pending ? 'provisional' : fx.status === 'pre_screening' ? 'accepted' : fx.status === 'screening' ? 'screening' : 'confirmed';
+  const kind = !fx ? 'recommended' : pending ? 'provisional' : fx.status === 'pre_screening' ? 'prescreening' : fx.status === 'screening' ? 'accepted' : 'confirmed';
   const meta = {
     recommended: { tone: 'blue', label: 'Recommended' },
     provisional: { tone: 'amber', label: 'Provisionally matched' },
     confirmed: { tone: 'green', label: 'Confirmed' },
-    accepted: { tone: 'purple', label: 'Patient accepted' },
-    screening: { tone: 'indigo', label: 'Screening' },
+    prescreening: { tone: 'green', label: 'Confirmed · pre-screening' },
+    accepted: { tone: 'purple', label: 'Patient accepted · screening' },
   }[kind] as { tone: ToneName; label: string };
+  const hold = fx && !pending ? holdInfo(fx) : undefined;
   const why = whyRecommended({ board, state, nameOf: ui.nameOf }, patientId, oid, 'slot');
   const p = pv.patient;
   return (
@@ -158,13 +218,14 @@ function HolderCard({ ov, patientId }: { ov: OpeningView; patientId: string }) {
         <Muted size={15.5}>
           {p.mainPhysicianId ? member(p.mainPhysicianId).short : 'No physician assigned'} · {clinicalShort(p)}
         </Muted>
+        {hold?.flagged ? <HoldNote hold={hold} /> : null}
       </Row>
       <CriteriaLine match={pv.matchById[oid]} title={`${ov.short}: criteria for ${name}`} />
       {kind === 'recommended' || kind === 'provisional' ? <WhyBox title={why.title} why={why.why} alternates={why.alternates} inline /> : null}
       {kind === 'recommended' || kind === 'provisional' ? (
         <Row sx={{ gap: 1, pt: 0.5, borderTop: 1, borderColor: 'divider' }}>
           <Muted size={13.5} sx={{ flex: 1, minWidth: 220, pt: 0.5 }}>
-            {ui.locked ? 'The meeting finished: this recommendation stays until the next snapshot.' : FLEXIBLE_NOTE}
+            {board.meetingFinished ? 'The meeting finished: this recommendation stays until the next snapshot.' : FLEXIBLE_NOTE}
           </Muted>
           {kind === 'recommended' ? (
             <>
@@ -203,7 +264,7 @@ function standing(patientId: string, openingId: string): (b: ReturnType<typeof u
 function OtherFitters({ ov, exclude }: { ov: OpeningView; exclude: string[] }) {
   const { board } = useStore();
   const oid = ov.opening.id;
-  const fitters = onList(board).filter((v) => !exclude.includes(v.patient.id) && isFit(v.matchById[oid]));
+  const fitters = inPlay(board).filter((v) => !exclude.includes(v.patient.id) && isFit(v.matchById[oid]));
   const key = keyCriterion(oid);
   const by = ov.opening.expiresOn ? ` before ${fmtShort(ov.opening.expiresOn)}` : '';
   return (
@@ -255,11 +316,9 @@ function FitterRow({ patientId, openingId }: { patientId: string; openingId: str
 
 /** A paused or reopening cohort: who on this week's list fits it when it reopens. */
 function WaitingFitters({ ov }: { ov: OpeningView }) {
-  const { board, actions } = useStore();
-  const ui = useBoardUi();
-  const toast = useToast();
+  const { board } = useStore();
   const oid = ov.opening.id;
-  const fitters = onList(board).filter((v) => isFit(v.matchById[oid]));
+  const fitters = inPlay(board).filter((v) => isFit(v.matchById[oid]));
   return (
     <Box component="section" aria-label="Patients who fit when it reopens">
       <SectionLabel sx={{ mb: 0.5 }}>Patients who fit when it reopens ({fitters.length})</SectionLabel>
@@ -267,7 +326,6 @@ function WaitingFitters({ ov }: { ov: OpeningView }) {
       <Box component="ul" sx={{ listStyle: 'none', m: 0, p: 0 }}>
         {fitters.map((v) => {
           const p = v.patient;
-          const watch = p.watches.find((w) => w.reason === 'slot' && (w.openingId === oid || (!w.openingId && w.trialId === ov.trial.id)));
           return (
             <Box component="li" key={p.id} sx={{ py: 1.25, borderBottom: 1, borderColor: 'divider' }}>
               <Row sx={{ gap: 1.25 }}>
@@ -277,19 +335,6 @@ function WaitingFitters({ ov }: { ov: OpeningView }) {
                     · {p.mainPhysicianId ? member(p.mainPhysicianId).short : 'No physician assigned'} · {standing(p.id, oid)(board)}
                   </Muted>
                 </Box>
-                {watch ? (
-                  <Muted size={15}>Watching for a slot since {fmtShort(watch.since)}</Muted>
-                ) : (
-                  <Button
-                    variant="outlined"
-                    onClick={() => {
-                      actions.addWatch(p.id, { trialId: ov.trial.id, openingId: oid, reason: 'slot', reviewEveryDays: 30 });
-                      toast(`${ui.nameOf(p.id)} is watching ${ov.short} for a slot. ${pronoun(v) === 'he' ? 'He' : pronoun(v) === 'she' ? 'She' : 'They'} will show here when it reopens.`);
-                    }}
-                  >
-                    Watch for a slot
-                  </Button>
-                )}
               </Row>
             </Box>
           );

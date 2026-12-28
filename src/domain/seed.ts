@@ -20,7 +20,8 @@ import type {
 // numbers are placeholders (NCT99…). The demo day is Thursday Dec 10, 2026 (see dates.ts).
 
 export const TEAM: TeamMember[] = [
-  { id: 'u-patel', name: 'Dr. Anika Patel', short: 'Dr. Patel', initials: 'AP', role: 'PI', roleLabel: 'Physician · PI', color: '#B54708' },
+  // Dr. Patel holds Run Patient Slot Review (Dec 18 answer, SR46): she runs Thursday's meeting.
+  { id: 'u-patel', name: 'Dr. Anika Patel', short: 'Dr. Patel', initials: 'AP', role: 'PI', roleLabel: 'Physician · PI', color: '#B54708', runsReview: true },
   { id: 'u-brennan', name: 'Dr. Sean Brennan', short: 'Dr. Brennan', initials: 'SB', role: 'Physician', roleLabel: 'Physician', color: '#4338CA' },
   { id: 'u-maya', name: 'Maya Reyes', short: 'Maya R.', initials: 'MR', role: 'CRC', roleLabel: 'Research coordinator (CRC)', color: '#6D28D9' },
   { id: 'u-luis', name: 'Luis Tran', short: 'Luis T.', initials: 'LT', role: 'RN', roleLabel: 'Research nurse (RN)', color: '#0E7490' },
@@ -31,7 +32,8 @@ export const SITE_NAME = 'Demo Cancer Center';
 // ── Trials ──────────────────────────────────────────────────────────────
 
 // Four trials. Cohort 1 of Trials A, B and C is open with one slot left (the others are held by
-// patients outside this meeting); everything else is on hold. An opening on hold with no date is
+// patients outside this meeting, and on Trial B by Helen Ward, matched at the Dec 3 meeting and
+// pre-screening now); everything else is on hold. An opening on hold with no date is
 // "Paused by sponsor". Trial C is the only one that needs KRAS G12C, and Trial D Cohort 2 the
 // only one for an EGFR exon 20 insertion.
 // Two open cohorts have a sponsor deadline (SR42): the sponsor releases the slot to another site
@@ -88,10 +90,12 @@ const TRIALS: Trial[] = [
       'Cohort 1 enrolls non-squamous NSCLC without EGFR or ALK alterations after chemo-immunotherapy, Cohort 2 squamous NSCLC after chemo-immunotherapy, Cohort 3 first-line non-squamous NSCLC.',
     pi: 'u-brennan',
     openings: [
+      // the other slot: Helen Ward's, matched Dec 3 (PAIRINGS)
+      // criteria not entered yet: Trial Options says the checks are enough to queue (Dec 18 answer)
       cohort('t-b', 1, 'Non-squamous NSCLC after chemo-immunotherapy, no EGFR or ALK alteration', {
         state: 'open',
         slotsTotal: 2,
-        externalHolds: [{ label: 'Enrolled Oct 22', kind: 'enrolled' }],
+        criteriaEntered: false,
       }),
       cohort('t-b', 2, 'Squamous NSCLC after chemo-immunotherapy'),
       cohort('t-b', 3, 'Non-squamous NSCLC, first line, no EGFR or ALK alteration'),
@@ -239,7 +243,9 @@ const lungMarkers = (date: string, kras: string, pdl1: number, opts: { alk?: str
 
 // ── Patients ────────────────────────────────────────────────────────────
 
-// Six NSCLC patients on Thursday's list. Every slot this week needs platinum chemo and a
+// Six NSCLC patients on Thursday's list: five who need a slot this week, and Helen Ward, matched
+// to Trial B Cohort 1 at the Dec 3 meeting, pre-screening now and still waiting for consent: her
+// 14-day hold ends Dec 17, so the board flags it in its last week (Dec 18 answers). Every slot this week needs platinum chemo and a
 // PD-(L)1 inhibitor before; only Bell has KRAS G12C, so only he fits Trial C. The plan (the
 // app's optimizer: seat the most patients, ties to whoever entered the pool first):
 // - Bell → Trial C Cohort 1 (the only one who fits it), Nair → Trial A Cohort 1 (in the pool
@@ -253,8 +259,9 @@ const lungMarkers = (date: string, kras: string, pdl1: number, opts: { alk?: str
 //   list no alternate, and Ortiz never: Chen and Ortiz are 1st and 2nd alternate for both only
 //   this way.)
 // - Kim (EGFR exon 20 insertion, no immunotherapy) fits only Trial D Cohort 2, paused by the
-//   sponsor: Dr. Patel added him to the review by hand. Ortiz (PD-L1 70%) is the only one who
-//   fits Trial A Cohort 2, also paused.
+//   sponsor, and watches it. He is not on the list: patients watching a trial are not part of the
+//   meeting, their clinician keeps their status up to date (Dec 18 answer). Ortiz (PD-L1 70%) is
+//   the only one who fits Trial A Cohort 2, also paused.
 // Queue dates are the 2026 dates of the Nov 12 seed plus 28 days (same weekdays).
 
 const fit = { ecog: 1, organFunction: 'adequate' as const };
@@ -324,14 +331,62 @@ const PATIENTS: Patient[] = [
     mainPhysicianId: 'u-patel',
     followers: ['u-patel'],
     watches: [{ id: 'w-kim-d2', trialId: 't-d', openingId: 'd-2', reason: 'slot', since: '2026-11-24', reviewEveryDays: 30, nextReview: '2026-12-24' }],
-    addedToReviewBy: 'u-patel',
+  }),
+  patient({
+    id: 'p-ward', mrn: 'LP-0047', last: 'Ward', first: 'Helen', sex: 'F', dob: '1958-02-11', referredOn: '2026-11-16', statusSince: '2026-11-19',
+    clinical: { cancer: 'NSCLC', histology: 'adenocarcinoma', stage: 'IVB', kras: 'wild-type', egfr: 'wild-type', alk: 'negative', pdl1: 15, afterPlatinumIO: true, afterPlatinum: true, ...fit },
+    dx: [{ label: LUNG_ADENO, short: 'NSCLC', icd10: 'C34.31', onset: '2025-06-02', stagings: [stg('s1', '2025-06-16', 'cT3', 'cN2', 'cM1c', 'IVB')] }],
+    biomarkers: lungMarkers('2025-06-24', 'Not detected', 15),
+    prior: [chemoIO('2025-07-01', '2026-11-10')],
+    mainPhysicianId: 'u-brennan',
+    followers: ['u-brennan'],
+    queue: [q('b-1', '2026-11-20', 'u-brennan')],
   }),
 ];
 
 // ── Pairings already in flight before this meeting ─────────────────────
 
 // None: every open slot is still waiting on Thursday's meeting.
-const PAIRINGS: Pairing[] = [];
+// Helen Ward, matched at the Dec 3 meeting: labs done, pre-screening open, results reviewed; the
+// consent visit (within 1 week of the match) is due today and the slot is held until Dec 17.
+const PAIRINGS: Pairing[] = [
+  {
+    id: 'pair-seed-ward',
+    patientId: 'p-ward',
+    openingId: 'b-1',
+    status: 'pre_screening',
+    decidedAt: '2026-12-03T08:52',
+    decidedBy: 'u-patel',
+    holdUntil: '2026-12-17',
+    steps: [
+      { id: 'st-ward-1', kind: 'accepted', label: 'Provisionally matched at the meeting', assignee: 'u-patel', due: '2026-12-03', doneAt: '2026-12-03T08:52', doneBy: 'u-patel' },
+      { id: 'st-ward-2', kind: 'prescreen_labs', label: 'Book pre-screen labs', assignee: 'u-luis', due: '2026-12-04', doneAt: '2026-12-04T10:20', doneBy: 'u-luis' },
+      { id: 'st-ward-3', kind: 'prescreening_opens', label: "Pre-screening opens on the patient's Enrollment tab", dueText: 'automatic', auto: true, doneAt: '2026-12-04T10:20' },
+      { id: 'st-ward-4', kind: 'review_results', label: 'Review pre-screen results', assignee: 'u-brennan', due: '2026-12-10', doneAt: '2026-12-09T15:40', doneBy: 'u-brennan' },
+      { id: 'st-ward-5', kind: 'consent_visit', label: 'Consent visit', assignee: 'u-maya', due: '2026-12-10' },
+    ],
+    trail: [
+      {
+        at: '2026-12-03T08:52',
+        by: 'u-patel',
+        text: 'Provisionally matched at the meeting. Pre-screen labs to Luis T., due Dec 4; consent visit with Maya R. by Dec 10, before screening. Slot held for consent until Dec 17.',
+      },
+      { at: '2026-12-03T09:31', by: 'u-patel', text: 'Meeting finished at 9:31 AM: match confirmed. Step owners notified: Luis T., Dr. Brennan, Maya R.' },
+      { at: '2026-12-04T10:20', by: 'u-luis', text: 'Book pre-screen labs: done' },
+      { at: '2026-12-04T10:20', text: 'Pre-screening opened (no consent needed yet). Results review: Dr. Brennan.' },
+      { at: '2026-12-09T15:40', by: 'u-brennan', text: 'Review pre-screen results: done' },
+    ],
+  },
+];
+
+/** Activity History for the seeded pairing (the store writes these for a match made in the demo). */
+const PAIRING_ACTIVITY: [string, string, string, string, UserId?][] = [
+  ['p-ward', '2026-12-03T08:52', 'PROVISIONALLY MATCHED', 'Trial B · Cohort 1 at the Thursday meeting · consent visit: Maya R., by Dec 10', 'u-patel'],
+  ['p-ward', '2026-12-03T09:31', 'MATCH CONFIRMED', 'Trial B · Cohort 1 · the meeting finished, step owners notified (Luis T., Dr. Brennan, Maya R.)', 'u-patel'],
+  ['p-ward', '2026-12-04T10:20', 'STEP DONE', 'Book pre-screen labs · Trial B · Cohort 1', 'u-luis'],
+  ['p-ward', '2026-12-04T10:20', 'PRE-SCREENING', 'Pre-screening opened for Trial B · Cohort 1'],
+  ['p-ward', '2026-12-09T15:40', 'STEP DONE', 'Review pre-screen results · Trial B · Cohort 1', 'u-brennan'],
+];
 
 // ── Activity history (Patient › Activity History) ───────────────────────
 
@@ -370,12 +425,14 @@ function seedActivity(patients: Patient[], trials: Trial[]): ActivityEntry[] {
       out.push(act(p.id, `${w.since}T11:00`, 'WATCH STARTED', `${where} · ${what}`, p.followers[0]));
     });
   }
+  for (const [patientId, at, verb, text, by] of PAIRING_ACTIVITY) out.push(act(patientId, at, verb, text, by));
   return out.sort((a, b) => (a.at < b.at ? 1 : -1));
 }
 
 // v10 (Nov 24 second round): the meeting records its frozen agenda and pending removals.
 // v11 (Dec 10, the boss's mockups): Trial D, Kim, expiry dates, the walk order without physician groups.
-export const STATE_VERSION = 11;
+// v12 (Dec 18 answers): Kim off the list, Helen Ward matched Dec 3, the consent visit after pre-screening.
+export const STATE_VERSION = 12;
 
 /** A fresh demo state. The meeting snapshot and log are filled in by the store (they need the allocator). */
 export function freshState(): Omit<DemoState, 'snapshot' | 'meeting' | 'meetingLog'> {

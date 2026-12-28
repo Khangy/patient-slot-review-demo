@@ -77,13 +77,14 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
           </Typography>
           <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { mb: 0.5 } }}>
             <li>
-              <b>Viewing as</b> (top right) switches between the PI, a physician, the CRC and the research nurse; once matches are confirmed, "Next steps assigned to"
-              (an icon by the patient list) shows each person's steps.
+              <b>Viewing as</b> (top right) switches between the PI, a physician, the CRC and the research nurse. Only Dr. Patel holds{' '}
+              <b>Run Patient Slot Review</b>, so she runs the meeting; everyone else sees the board read-only. Once matches are confirmed, "Next steps assigned
+              to" (an icon by the patient list) shows each person's steps.
             </li>
             <li>
-              <b>Patient Slot Review</b> opens on the recommended plan ("3 of 6 patients matched · 3 of 3 open slots used"). <b>By Patient</b> walks the patients
-              one at a time (Previous / Next, or J and K), grouped by where each stands: Recommended, Provisionally matched, Alternate, No open slot fits this week.
-              Each card says why in plain sentences. <b>By Slot</b> walks the cohorts, most urgent first (slots the sponsor releases within 7 days), and{' '}
+              <b>Patient Slot Review</b> opens on the recommended plan ("3 of 5 patients matched · 3 of 3 open slots used"). <b>By Patient</b> walks the patients
+              one at a time (Previous / Next, or J and K), grouped by where each stands: Recommended, Provisionally matched, Confirmed, Alternate. Each card says
+              why in plain sentences. A match still waiting for consent in the last week of its 14-day hold is flagged in orange (Helen Ward). <b>By Slot</b> walks the cohorts, most urgent first (slots the sponsor releases within 7 days), and{' '}
               <b>Matrix</b> shows every patient against every open slot. <b>Provisionally Match</b> is one click; <b>Finish Meeting → Confirm Matches</b> confirms the
               matches, and its button becomes Run snapshot for the next meeting.
             </li>
@@ -226,7 +227,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <ListItemIcon>
               <PersonAvatar userId={m.id} size={26} />
             </ListItemIcon>
-            <ListItemText primary={m.name} secondary={m.roleLabel} />
+            <ListItemText primary={m.name} secondary={m.runsReview ? `${m.roleLabel} · runs the meeting` : m.roleLabel} />
             {m.id === me.id ? <CheckIcon fontSize="small" sx={{ ml: 2 }} /> : null}
           </MenuItem>
         ))}

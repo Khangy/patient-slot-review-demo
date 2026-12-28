@@ -71,7 +71,7 @@ export function BoardActionsProvider({ children }: { children: ReactNode }) {
       if (!open()) return;
       const plan = defaultPlan();
       actions.commit(t.patientId, t.openingId);
-      toast(`Provisionally matched ${latest.current.ui.nameOf(t.patientId)} → ${where(t.openingId)}. Consent call: ${member(plan.consentBy).short}, due ${fmtWeekday(plan.consentDue)}.`, {
+      toast(`Provisionally matched ${latest.current.ui.nameOf(t.patientId)} → ${where(t.openingId)}. Consent visit: ${member(plan.consentBy).short}, by ${fmtWeekday(plan.consentDue)}.`, {
         actionLabel: 'Undo',
         onAction: undoLatest(t.patientId, t.openingId, 'accepted'),
       });

@@ -3,7 +3,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import { useId, useState, type ReactNode } from 'react';
-import type { Step } from '@/domain/types';
+import type { Pairing, Step } from '@/domain/types';
 import { daysBetween, fmtWeekday, TODAY } from '@/domain/dates';
 import type { OpeningView } from '@/domain/board';
 import { useStore } from '@/state/store';
@@ -105,6 +105,38 @@ export const slotsText = (ov: OpeningView) => `Slots: ${ov.openAtSnapshot} of ${
 export function expiryText(on: string): string {
   const n = daysBetween(TODAY, on);
   return `${fmtWeekday(on)} · ${n === 0 ? 'today' : n === 1 ? '1 day' : n < 0 ? 'passed' : `${n} days`}`;
+}
+
+/**
+ * The consent hold (Dec 18 answers): a match is held 14 days for consent; in the last week the
+ * meeting sees it flagged, no Renew. Consent (the consent visit) ends the hold.
+ */
+export const HOLD_FLAG_DAYS = 7;
+export interface HoldInfo {
+  until: string;
+  /** days left */
+  days: number;
+  /** in its last week: the meeting sees it */
+  flagged: boolean;
+}
+export function holdInfo(pr: Pairing): HoldInfo | undefined {
+  if (!pr.holdUntil || pr.status === 'screening' || pr.status === 'dismissed') return undefined;
+  const days = daysBetween(TODAY, pr.holdUntil);
+  return { until: pr.holdUntil, days, flagged: days <= HOLD_FLAG_DAYS };
+}
+/** "Hold ends Thu Dec 17 · 7 days", in the deadline color, beside a match still waiting for consent. */
+export function HoldNote({ hold, size = 15 }: { hold: HoldInfo; size?: number }) {
+  const orange = useTone('orange');
+  return (
+    <Box component="span" sx={{ fontSize: size, fontWeight: 600, color: orange.fg }}>
+      Hold ends {expiryText(hold.until)}
+    </Box>
+  );
+}
+/** "Consent not reached yet: 1 week left on the hold. The slot is released Thu Dec 17 if ..." */
+export function holdSentence(h: HoldInfo): string {
+  const left = h.days <= 0 ? 'the hold ends today' : h.days === 7 ? '1 week left on the hold' : `${h.days} day${h.days === 1 ? '' : 's'} left on the hold`;
+  return `Consent not reached yet: ${left}. The slot is released ${fmtWeekday(h.until)} if the patient has not consented by then.`;
 }
 
 /** A card's kind, before its name: "RECOMMENDED  Marcus Bell". */
@@ -254,7 +286,7 @@ export function MoreMenu({ label, items, tooltip = 'More actions', size = 'mediu
               }}
             >
               {it.icon ? <ListItemIcon>{it.icon}</ListItemIcon> : null}
-              <ListItemText primary={it.label} secondary={locked ? 'Read-only: the meeting finished' : it.hint} />
+              <ListItemText primary={it.label} secondary={locked ? ui.lockShort : it.hint} />
             </MenuItem>
           );
         })}

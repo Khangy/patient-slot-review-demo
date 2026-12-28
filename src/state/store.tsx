@@ -154,21 +154,35 @@ const patientName = (s: DemoState, id: string) => {
 };
 
 /**
- * The follow-up steps a provisional match gets by default (SR40): the consent call by the CRC the
- * next business day, then labs by the research nurse. Provisionally Match is one click; Hand off
- * reassigns a step once the matches are confirmed.
+ * The follow-up steps a provisional match gets by default (SR40, Dec 18 answers): pre-screen labs
+ * by the research nurse the next business day, then the PI reviews the results, then the consent
+ * visit with the CRC within 1 week (in person, not a call). Consent comes before screening, not
+ * before pre-screening. Provisionally Match is one click; Hand off reassigns a step once the
+ * matches are confirmed.
  */
 export function defaultPlan(): CommitPlan {
-  return { consentBy: 'u-maya', consentDue: nextBusinessDay(TODAY), labsBy: 'u-luis' };
+  return { labsBy: 'u-luis', labsDue: nextBusinessDay(TODAY), consentBy: 'u-maya', consentDue: addDays(TODAY, CONSENT_WITHIN_DAYS) };
 }
 
-/** A provisional match: holds the slot until Finish, with each next step's person and date. */
+/** The consent visit is due within 1 week of the match; the slot is held 14 days for it (Dec 18 answers, SR3). */
+export const CONSENT_WITHIN_DAYS = 7;
+export const HOLD_DAYS = 14;
+
+/** Only the holder of the Run Patient Slot Review permission runs the meeting (Dec 18 answer, SR46). */
+const runsReview = (me: UserId) => !!member(me).runsReview;
+
+/**
+ * A provisional match: holds the slot until Finish, then 14 days for consent, with each next
+ * step's person and date. The chain is fixed (SR3): labs, pre-screening, the PI's review of the
+ * results, the consent visit, then screening.
+ */
 function newPairing(
   at: string,
   me: UserId,
   patientId: string,
   openingId: string,
   plan: CommitPlan,
+  pi: UserId,
   placedByHand?: Pairing['placedByHand'],
 ): Pairing {
   const consentWho = member(plan.consentBy).short;
@@ -176,11 +190,13 @@ function newPairing(
   const how = placedByHand
     ? `Provisionally matched by hand at the meeting, overriding the snapshot's plan · ${placeReasonLabel(placedByHand.reason)}${placedByHand.note ? `: ${placedByHand.note}` : ''}.`
     : 'Provisionally matched at the meeting.';
+  const holdUntil = addDays(TODAY, HOLD_DAYS);
   const steps: Step[] = [
     { id: rid('st'), kind: 'accepted', label: placedByHand ? 'Matched by hand at the meeting' : 'Provisionally matched at the meeting', assignee: me, due: TODAY, doneAt: at, doneBy: me },
-    { id: rid('st'), kind: 'consent_call', label: 'Consent call', assignee: plan.consentBy, due: plan.consentDue },
-    { id: rid('st'), kind: 'prescreen_labs', label: 'Book pre-screen labs', assignee: plan.labsBy, dueText: 'after consent' },
+    { id: rid('st'), kind: 'prescreen_labs', label: 'Book pre-screen labs', assignee: plan.labsBy, due: plan.labsDue },
     { id: rid('st'), kind: 'prescreening_opens', label: "Pre-screening opens on the patient's Enrollment tab", dueText: 'automatic', auto: true },
+    { id: rid('st'), kind: 'review_results', label: 'Review pre-screen results', assignee: pi, dueText: 'after pre-screening opens' },
+    { id: rid('st'), kind: 'consent_visit', label: 'Consent visit', assignee: plan.consentBy, due: plan.consentDue },
   ];
   return {
     id: rid('pair'),
@@ -189,12 +205,20 @@ function newPairing(
     status: 'accepted',
     decidedAt: at,
     decidedBy: me,
-    holdUntil: addDays(TODAY, 7),
+    holdUntil,
     placedByHand,
     steps,
-    trail: [{ at, by: me, text: `${how} Consent call to ${consentWho}, due ${fmtShort(plan.consentDue)}; pre-screen labs to ${labsWho} after consent.` }],
+    trail: [
+      {
+        at,
+        by: me,
+        text: `${how} Pre-screen labs to ${labsWho}, due ${fmtShort(plan.labsDue)}; consent visit with ${consentWho} by ${fmtShort(plan.consentDue)}, before screening. Slot held for consent until ${fmtShort(holdUntil)}.`,
+      },
+    ],
   };
 }
+
+const piOf = (s: DemoState, openingId: string): UserId => findOpening(s.trials, openingId)?.trial.pi ?? 'u-patel';
 
 /** Logs a new provisional match to the patient's Activity History and the Meeting log. */
 function logMatch(s: DemoState, at: string, me: UserId, pr: Pairing, plan: CommitPlan, swappedWith?: string) {
@@ -206,7 +230,7 @@ function logMatch(s: DemoState, at: string, me: UserId, pr: Pairing, plan: Commi
     pr.patientId,
     at,
     hand ? 'MATCHED BY HAND' : 'PROVISIONALLY MATCHED',
-    `${where} at the Thursday meeting${hand ? ` · ${why}` : ''} · consent call: ${member(plan.consentBy).short}, due ${fmtShort(plan.consentDue)}`,
+    `${where} at the Thursday meeting${hand ? ` · ${why}` : ''} · consent visit: ${member(plan.consentBy).short}, by ${fmtShort(plan.consentDue)}`,
     me,
   );
   meetingLog(s, {
@@ -277,9 +301,10 @@ export interface QueueResult {
 }
 
 export interface CommitPlan {
+  labsBy: UserId;
+  labsDue: string;
   consentBy: UserId;
   consentDue: string;
-  labsBy: UserId;
 }
 
 export interface FinishSummary {
@@ -339,6 +364,8 @@ export interface Actions {
   undoStep(pairingId: string, stepId: string): void;
   handOff(pairingId: string, stepId: string, to: UserId, note?: string, due?: string): void;
   addPairingNote(pairingId: string, text: string): void;
+  /** The date the sponsor releases an unfilled slot to another site; the clinical team sets it for now (Dec 18 answer, SR42). null removes it. */
+  setExpiry(openingId: string, date: string | null): void;
   /** SR13: runs the optimizer and freezes its plan for a new meeting. Refused while a meeting is open. */
   runSnapshot(): { ok: boolean; at: string; proposals: number };
   /** SR13: Finish Meeting → Confirm Matches; the site may run the next snapshot (SR24: the same button). */
@@ -541,7 +568,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       removeFromReview: (patientId, physicianId) =>
         mutate((s, at, me) => {
-          if (s.meeting.status !== 'open' || s.meeting.removals.some((r) => r.patientId === patientId)) return;
+          if (s.meeting.status !== 'open' || !runsReview(me) || s.meeting.removals.some((r) => r.patientId === patientId)) return;
           const p = patientIn(s, patientId);
           // SR14: a removed patient needs a main physician, the one person who can set them back
           if (!p.mainPhysicianId && physicianId) applyMainPhysician(s, at, me, patientId, physicianId, { meeting: true });
@@ -559,7 +586,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       undoRemoval: (patientId) =>
         mutate((s, at, me) => {
-          if (s.meeting.status !== 'open' || !s.meeting.removals.some((r) => r.patientId === patientId)) return;
+          if (s.meeting.status !== 'open' || !runsReview(me) || !s.meeting.removals.some((r) => r.patientId === patientId)) return;
           s.meeting.removals = s.meeting.removals.filter((r) => r.patientId !== patientId);
           log(s, patientId, at, 'UNDONE', 'Remove from review undone', me);
           meetingLog(s, { at, by: me, kind: 'undone', patientId, text: `Undone: remove from review, ${patientName(s, patientId)} stays on the review` });
@@ -569,23 +596,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       commit: (patientId, openingId) =>
         mutate((s, at, me) => {
-          if (s.meeting.status !== 'open') return; // SR18: read-only after Finish
+          if (s.meeting.status !== 'open' || !runsReview(me)) return; // SR18: read-only after Finish, and for anyone who does not run the meeting
           const plan = defaultPlan();
           s.pairings = s.pairings.filter((pr) => !(pr.patientId === patientId && pr.openingId === openingId));
-          const pr = newPairing(at, me, patientId, openingId, plan);
+          const pr = newPairing(at, me, patientId, openingId, plan, piOf(s, openingId));
           s.pairings.push(pr);
           logMatch(s, at, me, pr, plan);
         }),
 
       place: (patientId, openingId, reason, note) =>
         mutate((s, at, me) => {
-          if (s.meeting.status !== 'open') return;
+          if (s.meeting.status !== 'open' || !runsReview(me)) return;
           const p = patientIn(s, patientId);
           const plan = defaultPlan();
           const hand = { reason, note: note?.trim() || undefined };
           const made: Pairing[] = [];
-          const r = applyMove(s, computeBoard(s), patientId, openingId, (pid, oid, swappedWith) => {
-            const pr = newPairing(at, me, pid, oid, plan, swappedWith ? { reason, note: `Swapped with ${patientName(s, swappedWith)}` } : hand);
+          const r = applyMove(s, computeBoard(s), patientId, openingId, (pid, oid) => {
+            const pr = newPairing(at, me, pid, oid, plan, piOf(s, oid), hand);
             made.push(pr);
             return pr;
           });
@@ -598,19 +625,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           s.pairings = r.pairings;
           const mine = made.find((x) => x.patientId === patientId)!;
           logMatch(s, at, me, mine, plan);
-          const theirs = made.find((x) => x.patientId !== patientId);
-          if (theirs) logMatch(s, at, me, theirs, plan, patientId);
+          // A patient moved out gets a recommendation for the slot this one left, never a provisional
+          // match: a match needs the team's approval (Dec 18 answer, SR39).
           const d = r.displaced;
           if (d && !d.to) {
             log(s, d.patientId, at, d.hadPairing ? 'MATCH REMOVED' : 'RECOMMENDATION RELEASED', `${labelFor(s.trials, openingId)} went to ${patientName(s, patientId)} by hand`, me);
-          } else if (d?.to && !d.hadPairing) {
-            log(s, d.patientId, at, 'RECOMMENDATION MOVED', `${labelFor(s.trials, openingId)} → ${labelFor(s.trials, d.to)}, swapped with ${patientName(s, patientId)}`, me);
+          } else if (d?.to) {
+            log(
+              s,
+              d.patientId,
+              at,
+              'RECOMMENDATION MOVED',
+              `${labelFor(s.trials, openingId)} → ${labelFor(s.trials, d.to)}, swapped with ${patientName(s, patientId)}${d.hadPairing ? ' · the provisional match came off; the team matches them again' : ''}`,
+              me,
+            );
           }
         }),
 
       dismiss: (patientId, openingId, reason, note) =>
         mutate((s, at, me) => {
-          if (s.meeting.status !== 'open') return;
+          if (s.meeting.status !== 'open' || !runsReview(me)) return;
           s.pairings = s.pairings.filter((pr) => !(pr.patientId === patientId && pr.openingId === openingId));
           const text = `${dismissReasonLabel(reason)}${note?.trim() ? `: ${note.trim()}` : ''}`;
           const pairingId = rid('pair');
@@ -633,7 +667,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       undoPairing: (pairingId) =>
         mutate((s, at, me) => {
           const pr = pairingIn(s, pairingId);
-          if (!pr) return;
+          if (!pr || (s.meeting.status === 'open' && !runsReview(me))) return;
           s.pairings = s.pairings.filter((x) => x.id !== pairingId && !(pr.swap?.created ?? []).includes(x.id));
           // a match by hand that moved others: put them back where they were (SR39)
           for (const old of pr.swap?.replaced ?? []) {
@@ -705,26 +739,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           step.doneBy = me;
           pr.trail.push({ at, by: me, text: `${step.label}: done` });
           log(s, pr.patientId, at, 'STEP DONE', `${step.label} · ${name(s, pr.openingId)}`, me);
-          if (step.kind === 'consent_call') pr.holdUntil = undefined;
           if (step.kind === 'prescreen_labs') {
             const auto = pr.steps.find((x) => x.kind === 'prescreening_opens');
             if (auto) auto.doneAt = at;
             pr.status = 'pre_screening';
-            const pi = findOpening(s.trials, pr.openingId)?.trial.pi ?? 'u-patel';
-            const review: Step = { id: rid('st'), kind: 'review_results', label: 'Review pre-screen results', assignee: pi, due: nextBusinessDay(TODAY, 4) };
-            pr.steps.push(review);
-            undo.addedStepId = review.id;
-            pr.trail.push({ at, text: `Pre-screening opened. Results review assigned to ${member(pi).short}.` });
+            const review = pr.steps.find((x) => x.kind === 'review_results');
+            pr.trail.push({ at, text: `Pre-screening opened (no consent needed yet).${review?.assignee ? ` Results review: ${member(review.assignee).short}.` : ''}` });
             log(s, pr.patientId, at, 'PRE-SCREENING', `Pre-screening opened for ${name(s, pr.openingId)}`);
           }
-          if (step.kind === 'review_results') {
+          if (step.kind === 'consent_visit') {
+            // consent signed: the patient accepted, the hold ends, screening starts (SR35)
+            pr.holdUntil = undefined;
             pr.status = 'screening';
-            pr.trail.push({ at, text: 'Pre-screen results reviewed: screening starts.' });
-            log(s, pr.patientId, at, 'SCREENING', `Screening started for ${name(s, pr.openingId)}`);
+            pr.trail.push({ at, text: 'Consent signed: patient accepted, screening starts.' });
+            log(s, pr.patientId, at, 'PATIENT ACCEPTED', `Consent signed for ${name(s, pr.openingId)} · screening starts`);
           }
           const next = pr.steps.find((x) => !x.doneAt && !x.auto);
           if (next && !next.due) {
-            undo.next = { stepId: next.id, due: next.due, dueText: next.dueText, set: nextBusinessDay(TODAY, 2) };
+            undo.next = { stepId: next.id, due: next.due, dueText: next.dueText, set: nextBusinessDay(TODAY, next.kind === 'review_results' ? 4 : 2) };
             next.due = undo.next.set;
             next.dueText = undefined;
           }
@@ -741,14 +773,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           step.doneAt = undefined;
           step.doneBy = undefined;
           step.undo = undefined;
-          if (step.kind === 'consent_call') pr.holdUntil = u.holdUntil;
           if (step.kind === 'prescreen_labs') {
             const auto = pr.steps.find((x) => x.kind === 'prescreening_opens');
             if (auto) auto.doneAt = undefined;
-            if (u.status) pr.status = u.status;
-            pr.steps = pr.steps.filter((x) => x.id !== u.addedStepId);
           }
-          if (step.kind === 'review_results' && u.status) pr.status = u.status;
+          if (step.kind === 'consent_visit') pr.holdUntil = u.holdUntil;
+          if (u.status) pr.status = u.status;
           // the due date set for the next step comes off, unless someone has changed it since (a hand-off)
           const next = u.next && pr.steps.find((x) => x.id === u.next!.stepId);
           if (next && u.next && next.due === u.next.set && !next.doneAt) {
@@ -783,11 +813,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           log(s, pr.patientId, at, 'STEP NOTE', text.trim(), me);
         }),
 
+      setExpiry: (openingId, date) =>
+        mutate((s) => {
+          const f = findOpening(s.trials, openingId);
+          if (!f) return;
+          if (date) f.opening.expiresOn = date;
+          else delete f.opening.expiresOn;
+        }),
+
       runSnapshot: () => {
         const s0 = stateRef.current;
         const at = demoNow(s0.clockStartedAt);
-        // the lock: one snapshot per meeting, for the whole site
-        if (s0.meeting.status === 'open') return { ok: false, at, proposals: s0.snapshot.proposals.length };
+        // the lock: one snapshot per meeting, for the whole site; and only whoever runs the meeting
+        if (s0.meeting.status === 'open' || !runsReview(s0.settings.viewingAs)) return { ok: false, at, proposals: s0.snapshot.proposals.length };
         const snap = takeSnapshot(s0, at, s0.settings.viewingAs);
         mutate((s, _at, me) => {
           s.snapshot = { ...snap, by: me };
@@ -809,7 +847,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           dismissed: decided.filter((pr) => pr.status === 'dismissed'),
           removed: [...removing],
         };
-        if (s0.meeting.status !== 'open') return summary;
+        if (s0.meeting.status !== 'open' || !runsReview(s0.settings.viewingAs)) return summary;
         mutate((s, at, me) => {
           // SR14: removals decided at the meeting apply now
           for (const r of s.meeting.removals) {

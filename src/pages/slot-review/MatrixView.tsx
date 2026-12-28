@@ -47,8 +47,8 @@ type MarkKind = 'held' | 'proposed' | 'line' | 'queued' | 'fits' | 'out';
 
 const CELL: Record<CellKind, { label: string; tone: ToneName; mark: MarkKind | 'none' }> = {
   accepted: { label: 'Matched', tone: 'amber', mark: 'held' },
-  pre_screening: { label: 'Patient accepted', tone: 'purple', mark: 'held' },
-  screening: { label: 'Screening', tone: 'indigo', mark: 'held' },
+  pre_screening: { label: 'Confirmed, pre-screening', tone: 'green', mark: 'held' },
+  screening: { label: 'Patient accepted, screening', tone: 'purple', mark: 'held' },
   proposed: { label: 'Recommended', tone: 'blue', mark: 'proposed' },
   next_in_line: { label: 'Queued, alternate', tone: 'grey', mark: 'line' },
   queued: { label: 'Queued, slot given to another patient', tone: 'grey', mark: 'queued' },
@@ -136,9 +136,9 @@ function describe(board: Board, pv: PatientView, ov: OpeningView, cell: Cell): s
       return fx?.placedByHand ? `${word}, by hand at the meeting.` : `${word} at the meeting.`;
     }
     case 'pre_screening':
-      return 'Patient accepted: in pre-screening for this slot.';
+      return 'Confirmed: in pre-screening for this slot, consent visit next.';
     case 'screening':
-      return 'In screening for this slot.';
+      return 'Patient accepted (consented): in screening for this slot.';
     case 'next_in_line':
       return ov.unfilled
         ? `Queued for Optimized Match. ${ov.unfilled === 1 ? 'A slot here is' : `${ov.unfilled} slots here are`} free; ${ordinal(cell.inLine ?? 1)} alternate for it.`

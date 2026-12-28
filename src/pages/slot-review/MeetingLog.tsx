@@ -130,7 +130,8 @@ function RowUndo({ entry: e }: { entry: MeetingLogEntry }) {
   const ui = useBoardUi();
   const act = useBoardActions();
   const toast = useToast();
-  if (state.meeting.status !== 'open' || !e.patientId) return null;
+  // only whoever runs the meeting undoes its decisions (Dec 18 answer, SR46)
+  if (state.meeting.status !== 'open' || !e.patientId || !ui.canRun) return null;
   let onUndo: (() => void) | null = null;
   if ((e.kind === 'committed' || e.kind === 'placed' || e.kind === 'dismissed') && e.pairingId) {
     const pr = state.pairings.find((x) => x.id === e.pairingId);

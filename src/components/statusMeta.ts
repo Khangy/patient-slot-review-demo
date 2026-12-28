@@ -5,14 +5,15 @@ import type { ToneName } from './ui';
 
 // One label and one color per status, shared by the Patients pages and the meeting board.
 // The board's words (Dec 10, the boss's mockups, SR36): Recommended, Provisionally matched,
-// Confirmed, Patient accepted, Screening, Alternate, Declined.
+// Confirmed, Patient accepted, Screening, Alternate, Declined. Consent comes before screening, not
+// before pre-screening (Dec 18): pre-screening is still Confirmed; consent makes it Patient accepted.
 
 /** Where a patient stands in Thursday's review, on the patient pages. */
 export const BOARD_STATUS: Record<BoardStatus, { label: string; tone: ToneName }> = {
   seeking: { label: 'Seeking slot', tone: 'blue' },
   near_future: { label: 'Near future', tone: 'amber' },
-  pre_screening: { label: 'Patient accepted · pre-screening', tone: 'purple' },
-  screening: { label: 'Screening', tone: 'indigo' },
+  pre_screening: { label: 'Confirmed · pre-screening', tone: 'green' },
+  screening: { label: 'Patient accepted · screening', tone: 'purple' },
   provisional: { label: 'Provisionally matched', tone: 'amber' },
   confirmed: { label: 'Confirmed', tone: 'green' },
   no_possible: { label: 'No possible slots', tone: 'red' },
@@ -24,7 +25,7 @@ export const GROUP: Record<PatientGroup, { title: string; chip: string; tone: To
   recommended: { title: 'Recommended - not yet matched', chip: 'Recommended', tone: 'blue' },
   provisional: { title: 'Provisionally matched', chip: 'Provisionally matched', tone: 'amber' },
   confirmed: { title: 'Confirmed', chip: 'Confirmed', tone: 'green' },
-  progress: { title: 'In progress · patient accepted or screening', chip: 'In progress', tone: 'purple' },
+  progress: { title: 'Patient accepted · screening', chip: 'Screening', tone: 'purple' },
   alternate: { title: 'Alternate · slot given to another patient', chip: 'Alternate', tone: 'grey' },
   other_fit: { title: 'Fits an open slot · not in the plan', chip: 'Fits, not in the plan', tone: 'grey' },
   declined: { title: 'Recommendation declined', chip: 'Declined', tone: 'grey' },

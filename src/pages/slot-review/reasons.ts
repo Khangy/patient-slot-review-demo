@@ -44,6 +44,13 @@ export function onList(board: Board): PatientView[] {
     .filter((v) => !!v?.agenda && !v.removing && v.agenda.status !== 'removed' && v.agenda.status !== 'left');
 }
 
+/** Matched at an earlier meeting (Helen Ward): on the list for the hold flag, not in play for this week's open slots. */
+export const matchedEarlier = (board: Board, v: PatientView): boolean =>
+  !!v.fixedPairing && !!board.snapshotAt && v.fixedPairing.decidedAt < board.snapshotAt;
+
+/** onList without the patients matched at an earlier meeting: who this week's open slots are about. */
+export const inPlay = (board: Board): PatientView[] => onList(board).filter((v) => !matchedEarlier(board, v));
+
 /** How a patient holds a slot, mid-sentence: "is provisionally matched to" Trial B. */
 export function holdOf(board: Board, patientId: string): { verb: string; label: string; openingId: string; matched: boolean } | undefined {
   const v = board.patientById[patientId];
@@ -56,14 +63,33 @@ export function holdOf(board: Board, patientId: string): { verb: string; label: 
   return undefined;
 }
 
-/** Who holds a slot now: matched (provisional or confirmed), recommended, or free. */
-export function holdersOf(board: Board, openingId: string): { patientId: string; matched: boolean; pending: boolean }[] {
+export interface Holder {
+  patientId: string;
+  matched: boolean;
+  pending: boolean;
+  /** matched before this meeting's snapshot (Helen Ward): not one of this week's open slots */
+  earlier: boolean;
+}
+
+/**
+ * Who holds a slot now: matched (provisional or confirmed), recommended, or free. thisWeek leaves
+ * out matches from earlier meetings, for the sentences about this week's open slots.
+ */
+export function holdersOf(board: Board, openingId: string, opts: { thisWeek?: boolean } = {}): Holder[] {
   const ov = board.openingById[openingId];
   if (!ov) return [];
-  const held = ov.fixed.map((pr) => ({ patientId: pr.patientId, matched: true, pending: board.isPending(pr) }));
-  const recs = board.patients.filter((v) => v.rec?.openingId === openingId && !v.fixedPairing).map((v) => ({ patientId: v.patient.id, matched: false, pending: false }));
-  return [...held, ...recs];
+  const snap = board.snapshotAt;
+  const held = ov.fixed.map((pr) => ({ patientId: pr.patientId, matched: true, pending: board.isPending(pr), earlier: !!snap && pr.decidedAt < snap }));
+  const recs = board.patients
+    .filter((v) => v.rec?.openingId === openingId && !v.fixedPairing)
+    .map((v) => ({ patientId: v.patient.id, matched: false, pending: false, earlier: false }));
+  const all = [...held, ...recs];
+  return opts.thisWeek ? all.filter((h) => !h.earlier) : all;
 }
+
+/** This week's open slots an opening has nobody for: holders from earlier meetings are not among them. */
+export const freeSlots = (board: Board, openingId: string, holders: Holder[]): number =>
+  Math.max(0, (board.openingById[openingId]?.openAtSnapshot ?? 0) - holders.filter((h) => !h.earlier).length);
 
 /** The open slots a patient fits this week, other than the one they hold or are recommended for (SR39). */
 export function otherSlotsFor(board: Board, patientId: string): string[] {
@@ -119,7 +145,7 @@ export function whyRecommended(ctx: ReasonCtx, patientId: string, openingId: str
   const P = nameOf(patientId);
   const S = slotWord(board, openingId);
   const he = pronoun(pv);
-  const others = onList(board).filter((v) => v.patient.id !== patientId);
+  const others = inPlay(board).filter((v) => v.patient.id !== patientId);
   const fitters = others.filter((v) => isFit(v.matchById[openingId]));
   const since = (v: PatientView) => v.inPoolSince ?? '9999-12-31';
   const pr = pv?.fixedPairing?.openingId === openingId ? pv.fixedPairing : undefined;
@@ -137,8 +163,8 @@ export function whyRecommended(ctx: ReasonCtx, patientId: string, openingId: str
       why = `${P} is the only patient on this week's agenda who fits ${S} (${keyCriterion(openingId)} required).`;
       // their other slots, and who uses them
       const used = otherSlotsFor(board, patientId)
-        .map((oid) => ({ oid, holder: holdersOf(board, oid).find((h) => h.patientId !== patientId) }))
-        .filter((x): x is { oid: string; holder: { patientId: string; matched: boolean; pending: boolean } } => !!x.holder);
+        .map((oid) => ({ oid, holder: holdersOf(board, oid, { thisWeek: true }).find((h) => h.patientId !== patientId) }))
+        .filter((x): x is { oid: string; holder: Holder } => !!x.holder);
       if (used.length) {
         why += ` ${list(used.map((u) => slotWord(board, u.oid)))} ${used.length === 1 ? 'is' : 'are'} better used by ${list(used.map((u) => nameOf(u.holder.patientId)))}.`;
       }
@@ -211,7 +237,7 @@ export function whyAlternate(ctx: ReasonCtx, patientId: string): string {
   const P = nameOf(patientId);
   const slots = [...new Set(pv.lines.map((l) => l.openingId))];
   const holders = slots
-    .flatMap((oid) => holdersOf(board, oid))
+    .flatMap((oid) => holdersOf(board, oid, { thisWeek: true }))
     .filter((h, i, all) => h.patientId !== patientId && all.findIndex((x) => x.patientId === h.patientId) === i)
     .map((h) => board.patientById[h.patientId])
     .filter(Boolean);
@@ -235,7 +261,7 @@ export function whyAlternate(ctx: ReasonCtx, patientId: string): string {
 export interface Consequence {
   /** "Trial C goes unfilled" */
   lead?: string;
-  /** "Eleanor Hughes would swap to Trial A, which she also fits" */
+  /** "Eleanor Hughes's recommendation would move to Trial A, which she also fits" */
   moves: string[];
   /** patients left without a slot */
   unmatched: string[];
@@ -249,7 +275,12 @@ export function consequenceOf(ctx: ReasonCtx, c: MoveConsequence): Consequence {
   const unmatched: string[] = [];
   for (const x of c.changes) {
     const who = nameOf(x.patientId);
-    if (x.from && x.to) moves.push(`${who} would swap to ${slotWord(board, x.to)}, which ${pronoun(board.patientById[x.patientId])} also fits`);
+    // a patient moved out is recommended for the freed slot, never matched: the team approves a match (Dec 18, SR39)
+    const fx = board.patientById[x.patientId]?.fixedPairing;
+    const hadMatch = !!fx && board.isPending(fx);
+    if (x.from && x.to && hadMatch)
+      moves.push(`${who}'s provisional match would come off, and ${pronoun(board.patientById[x.patientId])} would be recommended for ${slotWord(board, x.to)} instead, which ${pronoun(board.patientById[x.patientId])} also fits`);
+    else if (x.from && x.to) moves.push(`${who}'s recommendation would move to ${slotWord(board, x.to)}, which ${pronoun(board.patientById[x.patientId])} also fits`);
     else if (x.from) unmatched.push(who);
     else if (x.to) moves.push(`${who} would take ${slotWord(board, x.to)}`);
   }
@@ -261,7 +292,7 @@ export function consequenceOf(ctx: ReasonCtx, c: MoveConsequence): Consequence {
   return { lead, moves, unmatched, plan };
 }
 
-/** One consequence as a sentence: "Eleanor Hughes would swap to Trial A, which she also fits. The plan stays at 3 of 6 matched." */
+/** One consequence as a sentence: "Eleanor Hughes's recommendation would move to Trial A, which she also fits. The plan stays at 3 of 5 matched." */
 export function consequenceSentence(c: Consequence): string {
   const parts = [...(c.lead ? [c.lead] : []), ...c.moves, ...c.unmatched.map((u) => `${u} becomes unmatched`)];
   return parts.length ? `${cap(list(parts))}. ${c.plan}` : `No one else's slot changes. ${c.plan}`;

@@ -2,7 +2,7 @@ import { SOON_DAYS, type Board, type OpeningView } from '@/domain/board';
 import { isFit } from '@/domain/matching';
 import { daysBetween, TODAY } from '@/domain/dates';
 import type { ToneName } from '@/components/ui';
-import { onList } from './reasons';
+import { inPlay } from './reasons';
 
 // The slot rail (SR41): By Slot's left column, one row per cohort, most urgent first.
 // 1. Expiring within 7 days (orange): an open cohort the sponsor releases to another site if it is
@@ -35,7 +35,7 @@ export interface RailGroup {
 const byName = (a: RailRow, b: RailRow) => a.ov.short.localeCompare(b.ov.short, undefined, { numeric: true });
 
 export function buildRail(board: Board): { groups: RailGroup[]; order: string[]; hidden: number; expiringSlots: number } {
-  const list = onList(board);
+  const list = inPlay(board);
   const rows: Record<RailGroupKey, RailRow[]> = { expiring: [], open: [], reopens: [], paused: [] };
   let hidden = 0;
   for (const ov of board.openings) {

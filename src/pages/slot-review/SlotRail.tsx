@@ -7,7 +7,7 @@ import { DesignNote } from '@/notes/DesignNote';
 import { useBoardUi } from './boardUi';
 import type { RailGroup, RailRow } from './rail';
 import { expiryText, slotsText } from './parts';
-import { holdersOf } from './reasons';
+import { freeSlots, holdersOf } from './reasons';
 
 // SR41: By Slot's left column, one row per cohort, most urgent first: Expiring within 7 days,
 // Open, Reopens soon, Paused by sponsor (only what someone on this week's list fits). It works
@@ -98,7 +98,7 @@ function useHolderLines(r: RailRow): { text: string; tone: ToneName }[] {
     if (h.matched) return h.pending ? { text: `Provisionally Matched: ${name}`, tone: 'amber' } : { text: `Confirmed: ${name}`, tone: 'green' };
     return { text: `Recommended: ${name} · not yet matched`, tone: 'blue' };
   });
-  const free = r.ov.openAtSnapshot - holders.length;
+  const free = freeSlots(board, oid, holders);
   if (free > 0) lines.push({ text: `${free} free · nobody recommended`, tone: 'grey' });
   return lines;
 }

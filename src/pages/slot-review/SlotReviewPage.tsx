@@ -39,7 +39,7 @@ const TEAM_IDS = TEAM.map((m) => m.id) as string[];
 const LARGE = 1.2;
 
 export function SlotReviewPage() {
-  const { state, board } = useStore();
+  const { state, board, me } = useStore();
   const [params, setParams] = useSearchParams();
   const settings = state.settings;
   const [query, setQueryState] = useState('');
@@ -121,10 +121,17 @@ export function SlotReviewPage() {
   const slotOrder = slotId && !rail.order.includes(slotId) ? [...rail.order, slotId] : rail.order;
 
   const m = state.meeting;
-  const locked = m.status !== 'open';
-  const lockReason = locked
+  // Run Patient Slot Review (Dec 18 answer, SR46): only its holder runs the meeting; everyone else
+  // sees the board read-only. After Finish it is read-only for everyone until the next snapshot.
+  const canRun = !!me.runsReview;
+  const finished = m.status !== 'open';
+  const locked = finished || !canRun;
+  const lockReason = finished
     ? `The meeting finished at ${fmtTime(m.finishedAt ?? m.snapshotAt)}${m.finishedBy ? ` (${member(m.finishedBy).short})` : ''}. Run snapshot to start the next one.`
-    : '';
+    : !canRun
+      ? runPermissionText(me.short)
+      : '';
+  const lockShort = finished ? 'Read-only: the meeting finished' : !canRun ? 'Read-only: needs Run Patient Slot Review' : '';
 
   const ui = useMemo<BoardUi>(
     () => ({
@@ -174,10 +181,12 @@ export function SlotReviewPage() {
       nameOf,
       mrnOf,
       focusDetail: () => window.setTimeout(() => document.getElementById(DETAIL_HEADING_ID)?.focus(), 80),
+      canRun,
       locked,
       lockReason,
+      lockShort,
     }),
-    [view, patientId, slotId, cameFrom, order, fullOrder, slotOrder, stepsFor, query, nameOf, mrnOf, setParam, firstOf, locked, lockReason],
+    [view, patientId, slotId, cameFrom, order, fullOrder, slotOrder, stepsFor, query, nameOf, mrnOf, setParam, firstOf, canRun, locked, lockReason, lockShort],
   );
 
   // J / K and the Left / Right arrows walk patients in By Patient and cohorts in By Slot, when
@@ -315,8 +324,14 @@ const NAMES: { value: BoardNames; label: string; hint: string }[] = [
   { value: 'masked', label: 'Follow the Profile switch', hint: 'Masked like the Patients list' },
 ];
 
+/** Why someone without Run Patient Slot Review sees the board read-only (Dec 18 answer, SR46). */
+function runPermissionText(who: string): string {
+  const holders = TEAM.filter((x) => x.runsReview).map((x) => x.short);
+  return `View only for ${who}: running the meeting (Run snapshot, matching, declining, Finish Meeting) needs the Run Patient Slot Review permission, held by ${holders.join(', ') || 'nobody yet'}. Switch Viewing as to see it.`;
+}
+
 function PlanBand() {
-  const { state, board, actions } = useStore();
+  const { state, board, actions, me } = useStore();
   const ui = useBoardUi();
   const toast = useToast();
   const [moreMenu, setMoreMenu] = useState<HTMLElement | null>(null);
@@ -361,6 +376,7 @@ function PlanBand() {
       </Box>
       <Typography sx={{ fontSize: 14.5, color: 'text.secondary', whiteSpace: 'nowrap' }}>
         {open ? `New Patient meeting · Slots as of ${fmtTime(m.snapshotAt)}` : `Meeting finished ${fmtTime(m.finishedAt ?? m.snapshotAt)}${m.finishedBy ? ` · ${member(m.finishedBy).short}` : ''}`}
+        {ui.canRun ? '' : ' · View only'}
         <DesignNote id="SR13" />
       </Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -379,16 +395,21 @@ function PlanBand() {
         <DesignNote id="A9" />
         <DesignNote id="SR21" />
         {/* SR24: Finish and Run snapshot share one spot; never a locked Run snapshot */}
-        {open ? (
-          <Button variant="contained" size="large" onClick={() => setFinishOpen(true)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-            Finish Meeting → Confirm Matches
-          </Button>
-        ) : (
-          <Button variant="contained" size="large" onClick={() => setRunOpen(true)} sx={{ fontWeight: 700 }}>
-            Run snapshot
-          </Button>
-        )}
+        <Tooltip title={ui.canRun ? '' : runPermissionText(me.short)}>
+          <span>
+            {open ? (
+              <Button variant="contained" size="large" disabled={!ui.canRun} onClick={() => setFinishOpen(true)} sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                Finish Meeting → Confirm Matches
+              </Button>
+            ) : (
+              <Button variant="contained" size="large" disabled={!ui.canRun} onClick={() => setRunOpen(true)} sx={{ fontWeight: 700 }}>
+                Run snapshot
+              </Button>
+            )}
+          </span>
+        </Tooltip>
         <DesignNote id="SR24" />
+        <DesignNote id="SR46" />
       </Box>
       <Menu
         id="psr-more-menu"
